@@ -15431,3 +15431,139 @@ it.each(['normal', 'folderFailure', 'revoked', 'late', 'replaced', 'background',
     }
   },
 )
+
+import { authorizeDav } from '../src/github-grants'
+import { WEBDAV_ORIGINS } from '../src/providers'
+
+it.each([
+  'normal',
+  'access',
+  'conflict',
+  'offline',
+  'uncertain',
+  'revoked',
+  'stale',
+  'late',
+  'edited',
+  'background',
+  'deleted',
+  'reconnect',
+  'revokeFailed',
+  'dual',
+  'disconnectDuringHead',
+  'regrantDuringHead',
+  'staleEpoch',
+  'putConflict',
+  'putFull',
+  'putError',
+] as const)('§228 WebDAV automatic delivery %s', async (kind) => {
+  const hosts = WEBDAV_ORIGINS as Set<string>
+  const origin = 'https://vault.example.org'
+  hosts.add(origin)
+  vi.stubGlobal('origin', 'https://app.example.org')
+  try {
+    const original = BUILTIN_MODES.find((m) => m.id === 'conversation')!
+    const mode = {
+      ...original,
+      vaultAuto: { mode: original.id, revision: crypto.randomUUID(), consent: crypto.randomUUID() },
+    }
+    const webdav = { origin, revision: crypto.randomUUID(), apiKey: 'g2dav_' + 'x'.repeat(43) }
+    const destination = { owner: 'sample', repo: 'notes', ownerId: 1, repoId: 2, branch: 'main' }
+    const github = {
+      revision: crypto.randomUUID(),
+      apiKey: ['github', 'pat', 'fixture'.repeat(8)].join('_'),
+      destination,
+      actionsDisabledFor: destination,
+    }
+    const settings = configured({ webdav, github, mic: 'phone', lensHintSeen: true })
+    const env = setup({
+      settings,
+      modes: [mode],
+      deps: { verifyWebdav: async () => kind !== 'stale', verifyGithub: async () => true },
+    })
+    const owner = { settings, active: () => true }
+    await env.db.modes.put(mode)
+    if (kind !== 'late') await authorizeDav(env.db, mode, undefined, owner)
+    if (kind === 'dual') await authorizeGithub(env.db, mode, undefined, owner)
+    await advance(10)
+    let body: BodyInit | undefined | null
+    let id = ''
+    const network = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.startsWith('https://api.github.com/')) return new Response(null, { status: 403 })
+      if (kind === 'offline') throw Error()
+      if (kind === 'access' || kind === 'revokeFailed') return new Response(null, { status: 403 })
+      if (kind === 'conflict') return new Response(null, { status: 200 })
+      if (init.method === 'HEAD') {
+        if (kind === 'disconnectDuringHead' || kind === 'staleEpoch') {
+          await env.db.davEpoch.put({ id: 'current', revision: null })
+          if (kind === 'disconnectDuringHead') await env.db.davGrants.clear()
+        }
+        if (kind === 'regrantDuringHead') {
+          await env.db.davGrants.clear()
+          await authorizeDav(env.db, mode, undefined, owner)
+        }
+        if (kind === 'edited') await env.db.sessions.update(id, { transcriptRevision: 2 })
+        if (kind === 'deleted') await env.db.vault.clear()
+        if (kind === 'reconnect') {
+          await env.db.davEpoch.put({ id: 'current', revision: crypto.randomUUID() })
+          return new Response(null, { status: 403 })
+        }
+        return new Response(null, { status: 404 })
+      }
+      if (init.method === 'PUT') {
+        if (kind === 'putConflict') return new Response(null, { status: 412 })
+        if (kind === 'putFull') return new Response(null, { status: 507 })
+        if (kind === 'putError') return new Response(null, { status: 503 })
+        body = init.body
+        if (kind === 'uncertain') throw Error()
+        return new Response(null, { status: 201 })
+      }
+      return new Response(body)
+    })
+    vi.stubGlobal('fetch', network)
+    await startPhone(env)
+    id = env.live()!.id
+    await say(env, '架空の発話')
+    if (kind === 'revoked') await env.db.davGrants.delete(mode.id)
+    if (kind === 'late') await authorizeDav(env.db, mode, undefined, owner)
+    if (kind === 'revokeFailed') vi.spyOn(env.db.davGrants, 'clear').mockRejectedValueOnce(Error())
+    const ending = env.c.end()
+    if (kind === 'background') {
+      env.c.suspendProcessing('page')
+      env.c.resumeProcessing()
+    }
+    await finish(ending)
+    await settle(400)
+    const saved = await env.db.sessions.get(id)
+    const success = kind === 'normal' || kind === 'dual'
+    const paused = kind === 'putConflict' || kind === 'access' || kind === 'conflict'
+    expect(saved?.davOutcome).toBe(
+      success
+        ? 'verified'
+        : paused
+          ? 'paused'
+          : kind === 'revokeFailed'
+            ? 'pauseFailed'
+            : kind === 'putFull' || kind === 'offline'
+              ? 'failed'
+              : kind === 'putError' || kind === 'uncertain' || kind === 'deleted'
+                ? 'unconfirmed'
+                : kind === 'late'
+                  ? undefined
+                  : 'skipped',
+    )
+    if (kind === 'dual') expect(saved?.githubOutcome).toBe('access')
+    if (paused) {
+      expect(await env.db.davGrants.count()).toBe(0)
+      await expect(authorizeDav(env.db, mode, undefined, owner)).rejects.toThrow()
+    }
+    if (kind === 'reconnect') expect((await env.db.davEpoch.get('current'))?.revision).toBeTruthy()
+    if (kind !== 'background') expect(await env.db.vault.count()).toBe(kind === 'deleted' ? 0 : 1)
+    expect(network.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(
+      success || kind.startsWith('put') || kind === 'uncertain' ? 1 : 0,
+    )
+  } finally {
+    hosts.clear()
+    vi.unstubAllGlobals()
+  }
+})

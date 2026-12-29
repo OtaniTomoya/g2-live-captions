@@ -219,6 +219,7 @@ export async function saveEndedVault(
   // null means authorization could not be verified. Keep the outcome unconfirmed.
   folder?: ((note: VaultNote | undefined) => Promise<void>) | null,
   github?: ((note: VaultNote | undefined) => Promise<void>) | null,
+  dav?: ((note: VaultNote | undefined) => Promise<void>) | null,
 ) {
   let created: VaultNote | undefined
   const outcome = await db.transaction('rw', tables(db), async () => {
@@ -235,9 +236,10 @@ export async function saveEndedVault(
       vaultGrant(await db.modes.get(grant.mode), owner.settings)?.consent === grant.consent
     const current = eligible ? await read(db, id, owner) : undefined
     const result = !current ? 'skipped' : current === 'duplicate' ? 'duplicate' : await saveVault(db, current, owner)
-    if ((folder || github) && result === 'saved') created = await db.vault.where('sessionId').equals(id).first()
+    if ((folder || github || dav) && result === 'saved') created = await db.vault.where('sessionId').equals(id).first()
     await db.sessions.update(id, {
       vaultOutcome: result,
+      ...(dav !== undefined ? { davOutcome: 'unconfirmed' as const } : {}),
       ...(github !== undefined ? { githubOutcome: 'unconfirmed' as const } : {}),
       ...(folder !== undefined ? { folderOutcome: 'unconfirmed' as const } : {}),
     })
@@ -245,7 +247,7 @@ export async function saveEndedVault(
     return result
   })
   if (outcome) {
-    const results = await Promise.allSettled([folder, github].map(async (deliver) => deliver?.(created)))
+    const results = await Promise.allSettled([folder, github, dav].map(async (deliver) => deliver?.(created)))
     if (results.some((result) => result.status === 'rejected')) throw Error('vault delivery failed')
   }
   return outcome

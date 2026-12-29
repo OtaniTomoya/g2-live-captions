@@ -4,6 +4,7 @@ import { webdavOrigin } from '../providers'
 import { webdav } from '../webdav'
 import { evChecked, evValue, Hint } from './common'
 import { useEnv } from './env'
+import { GithubAuto } from './github-auto'
 import { useExport } from './use-export'
 
 export function WebdavSettings({ settings }: { settings: Settings }) {
@@ -46,6 +47,11 @@ export function WebdavSettings({ settings }: { settings: Settings }) {
           {record ? 'WebDAVの接続を解除する' : 'WebDAVの接続設定'}
         </ion-button>
       )}
+      {editing !== settings &&
+        record &&
+        origin === record.origin &&
+        !settings.privateMode &&
+        !containsCredential(origin, settings) && <GithubAuto dav settings={settings} />}
     </ion-list>
   )
 }

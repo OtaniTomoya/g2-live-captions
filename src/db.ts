@@ -63,6 +63,7 @@ export interface PostJob {
 export interface SessionRow {
   readonly oneDriveDocument?: import('./onedrive-send').OneDriveRecord
   readonly driveDocument?: import('./drive-send').DriveRecord
+  readonly davOutcome?: 'unconfirmed' | 'verified' | 'skipped' | 'failed' | 'paused' | 'pauseFailed'
   readonly githubOutcome?: 'unconfirmed' | 'created' | 'skipped' | 'failed' | 'unsafe' | 'access' | 'revokeFailed'
   readonly folderOutcome?: 'unconfirmed' | 'verified' | 'permission' | 'conflict' | 'skipped'
   readonly vaultOutcome?: 'unconfirmed' | 'saved' | 'skipped' | 'duplicate' | 'changed' | 'full' | 'invalid'
@@ -227,6 +228,8 @@ export class AppDB extends Dexie {
   overviews!: EntityTable<import('./folder-overview').Overview, 'folderId'>
   folders!: EntityTable<Folder, 'id'>
   modes!: EntityTable<Mode, 'id'>
+  davEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
+  davGrants!: EntityTable<import('./github-grants').GithubGrant, 'mode'>
   githubEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
   githubGrants!: EntityTable<import('./github-grants').GithubGrant, 'mode'>
   folderGrants!: EntityTable<import('./folder-grants').FolderGrant, 'mode'>
@@ -268,6 +271,7 @@ export class AppDB extends Dexie {
     this.version(15).stores({ cards: 'id' })
     this.version(19).stores({ reminders: 'id,at' })
     this.version(25).stores({ voices: 'id,modeId' })
+    this.version(32).stores({ davEpoch: 'id', davGrants: 'mode' })
     this.version(31).stores({ githubEpoch: 'id', githubGrants: 'mode' })
     this.version(30).stores({ folderGrants: 'mode' })
     this.version(29).stores({ files: 'id,folderId,&vaultId' })
@@ -300,11 +304,11 @@ export async function loadModes(db: AppDB): Promise<Mode[]> {
 
 export async function saveMode(db: AppDB, m: Mode): Promise<void> {
   if (isCaptionsOnly(m)) throw new Error('captions-only is not stored')
-  await db.transaction('rw', db.modes, db.folderGrants, db.githubGrants, async () => {
+  await db.transaction('rw', db.modes, db.folderGrants, db.githubGrants, db.davGrants, async () => {
     const mode = ModeSchema.parse(m)
     if (mode.vaultAuto) mode.vaultAuto.revision = crypto.randomUUID()
     await db.modes.put(mode)
-    for (const grants of [db.folderGrants, db.githubGrants]) {
+    for (const grants of [db.folderGrants, db.githubGrants, db.davGrants]) {
       await grants.delete(m.id)
       const others = await db.modes.bulkGet(await grants.toCollection().primaryKeys())
       for (const other of others) {
@@ -315,13 +319,18 @@ export async function saveMode(db: AppDB, m: Mode): Promise<void> {
 }
 
 export async function deleteMode(db: AppDB, id: string): Promise<void> {
-  await db.transaction('rw', db.modes, db.modeFiles, db.voices, db.folderGrants, db.githubGrants, async () => {
-    await db.githubGrants.delete(id)
-    await db.folderGrants.delete(id)
-    await db.voices.where({ modeId: id }).delete()
-    await db.modes.delete(id)
-    await db.modeFiles.where({ modeId: id }).delete()
-  })
+  await db.transaction(
+    'rw',
+    [db.modes, db.modeFiles, db.voices, db.folderGrants, db.githubGrants, db.davGrants],
+    async () => {
+      await db.davGrants.delete(id)
+      await db.githubGrants.delete(id)
+      await db.folderGrants.delete(id)
+      await db.voices.where({ modeId: id }).delete()
+      await db.modes.delete(id)
+      await db.modeFiles.where({ modeId: id }).delete()
+    },
+  )
 }
 
 /** Persist a new order (drag reorder). */
@@ -898,6 +907,8 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.briefPreferences.clear(),
       db.places.clear(),
       db.vault.clear(),
+      db.davEpoch.put({ id: 'current', revision: null }),
+      db.davGrants.clear(),
       db.githubEpoch.put({ id: 'current', revision: null }),
       db.githubGrants.clear(),
       db.folderGrants.clear(),

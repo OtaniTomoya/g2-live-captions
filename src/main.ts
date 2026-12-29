@@ -309,6 +309,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       agenda,
       resumeAgenda: agenda.resume,
       updateSettings: (fn) => store.update(fn),
+      verifyWebdav: (settings) => store.verifyWebdav(settings),
       verifyGithub: (settings) => store.verifyGithub(settings),
       verifyHindsight: (settings) => store.verifyHindsight(settings),
       postprocess: store,

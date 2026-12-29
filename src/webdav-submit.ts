@@ -1,9 +1,11 @@
 import type { AppDB } from './db'
+import { currentDav, type GithubGrant, stillDav, validDav } from './github-grants'
 import { type VaultNote, type VaultOwner, vaultMarkdown } from './vault'
 import { reservedDelivery } from './vault-reservation'
 import { webdav } from './webdav'
 
 type Request = VaultOwner & {
+  grant?: GithubGrant
   verify: () => Promise<boolean>
   note: VaultNote
   markdown: string
@@ -12,7 +14,7 @@ type Request = VaultOwner & {
   readOnly: boolean
 }
 export async function submitWebdav(db: AppDB, request: Request) {
-  const { note, settings, markdown, revision, verify, signal, readOnly } = request
+  const { note, settings, markdown, revision, verify, signal, readOnly, grant } = request
   const connection = settings.webdav
   const active = () => !signal.aborted && request.active() && !settings.privateMode && settings.webdav === connection
   if (
@@ -36,11 +38,34 @@ export async function submitWebdav(db: AppDB, request: Request) {
   const deliver = async (attempt: string) => {
     const current = async () => {
       if (!active() || !(await verify())) return false
+      if (grant && !(await stillDav(db, grant, request))) return false
       return db.transaction(
         'r',
-        db.deletion,
-        db.vault,
-        async () => !(await db.deletion.count()) && valid(await db.vault.get(note.id), attempt),
+        [db.deletion, db.vault, db.sessions, db.modes, db.davEpoch, db.davGrants],
+        async () => {
+          if (grant) {
+            const row = await db.sessions.get(note.sessionId)
+            const stored = await db.davGrants.get(grant.mode)
+            if (
+              !row ||
+              row.modeId !== grant.mode ||
+              row.vaultOutcome !== 'saved' ||
+              row.davOutcome !== 'unconfirmed' ||
+              row.saveIncomplete ||
+              row.imported ||
+              row.mergeId ||
+              row.transcriptRevision ||
+              row.endedAt === null ||
+              !stored ||
+              stored.consent !== grant.consent ||
+              stored.target !== grant.target ||
+              !validDav(stored, await db.modes.get(grant.mode), settings) ||
+              !(await currentDav(db, grant))
+            )
+              return false
+          }
+          return !(await db.deletion.count()) && valid(await db.vault.get(note.id), attempt)
+        },
       )
     }
     return webdav({
@@ -64,7 +89,7 @@ export async function submitWebdav(db: AppDB, request: Request) {
       markdown,
       revision,
       active,
-      automatic: false,
+      automatic: !!grant,
       deliver,
     })
   const receipt = note.webdav
@@ -87,4 +112,43 @@ export async function submitWebdav(db: AppDB, request: Request) {
   } catch {
     return 'unchecked' as const
   }
+}
+
+export async function deliverDav(
+  db: AppDB,
+  id: string,
+  grant: GithubGrant,
+  note: VaultNote | undefined,
+  owner: VaultOwner & { verify: () => Promise<boolean> },
+  signal: AbortSignal,
+) {
+  const markdown = note && vaultMarkdown(note, owner.settings)
+  const result =
+    note && markdown && !note.webdav && note.sessionId === id && (await stillDav(db, grant, owner))
+      ? await submitWebdav(db, { ...owner, grant, note, markdown, revision: grant.connection, signal, readOnly: false })
+      : 'cancelled'
+  let davOutcome: NonNullable<import('./db').SessionRow['davOutcome']> =
+    result === 'verified'
+      ? 'verified'
+      : result === 'unknown'
+        ? 'unconfirmed'
+        : result === 'changed' || result === 'cancelled'
+          ? 'skipped'
+          : 'failed'
+  if (result === 'access' || result === 'conflict' || result === 'unsafe') {
+    try {
+      davOutcome = await db.transaction('rw', db.davGrants, db.davEpoch, db.deletion, async () => {
+        if ((await db.deletion.count()) || !(await currentDav(db, grant))) return 'skipped' as const
+        await db.davEpoch.put({ id: 'current', revision: null })
+        await db.davGrants.clear()
+        return 'paused' as const
+      })
+    } catch {
+      davOutcome = 'pauseFailed'
+    }
+  }
+  await db.transaction('rw', db.sessions, db.deletion, async () => {
+    if (!(await db.deletion.count()) && (await db.sessions.get(id))?.davOutcome === 'unconfirmed')
+      await db.sessions.update(id, { davOutcome })
+  })
 }
