@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { type Discovery, discoverChesly } from '../chesly'
+import { queryInbox } from '../chesly-inboxes'
 import { redact, type Settings } from '../config'
 import type { Mode } from '../modes'
 import { evChecked, Hint, WarnCard } from './common'
@@ -8,6 +9,8 @@ import { useExport } from './use-export'
 
 type Edit = { mode: Mode; settings: Settings; clear: boolean }
 type List = Extract<Discovery, { accounts: unknown }>['accounts']
+const selectable = (a: List[number]) =>
+  a.status === 'connected' && queryInbox.safeParse({ id: a.id, network: a.network }).success
 export function InboxPanel({ mode, disabled }: { mode: Mode; disabled: boolean }) {
   const { settings } = useData()
   const [edit, open] = useState<Edit>()
@@ -59,7 +62,7 @@ export function InboxPanel({ mode, disabled }: { mode: Mode; disabled: boolean }
   )
 }
 function Picker({ edit: { mode, settings, clear }, close }: { edit: Edit; close: () => void }) {
-  const { store } = useEnv()
+  const { store, overlays } = useEnv()
   const { active, anchor, lock, signal } = useExport(settings, close, () => {})
   const [rows, show] = useState<List>()
   const [selection, select] = useState<string[]>([])
@@ -82,6 +85,7 @@ function Picker({ edit: { mode, settings, clear }, close }: { edit: Edit; close:
     try {
       if (clear) {
         await store.setInboxes(settings, mode, undefined, current)
+        overlays.toast('受信箱の許可を解除しました', 'success')
         return
       }
       const linked = settings.chesly
@@ -108,7 +112,7 @@ function Picker({ edit: { mode, settings, clear }, close }: { edit: Edit; close:
           result.accounts
             .filter(
               (a) =>
-                a.status === 'connected' &&
+                selectable(a) &&
                 mode.inboxes?.revision === linked.revision &&
                 mode.inboxes.accounts.some((b) => a.id === b.id && a.network === b.network),
             )
@@ -116,7 +120,7 @@ function Picker({ edit: { mode, settings, clear }, close }: { edit: Edit; close:
         )
         return
       }
-      if (!review || !chosen.length || chosen.some((a) => a.status !== 'connected')) return
+      if (!review || !chosen.length || chosen.some((a) => !selectable(a))) return
       await store.setInboxes(
         settings,
         mode,
@@ -129,6 +133,7 @@ function Picker({ edit: { mode, settings, clear }, close }: { edit: Edit; close:
         },
         current,
       )
+      overlays.toast('受信箱の選択を保存しました', 'success')
     } catch {
       if (current()) say('保存できません。モードと設定を開き直してください。')
     } finally {
@@ -154,15 +159,15 @@ function Picker({ edit: { mode, settings, clear }, close }: { edit: Edit; close:
             <p style={{ overflowWrap: 'anywhere' }}>
               {a.network} ・ {a.id}
             </p>
-            {a.status !== 'connected' && <p>利用できません</p>}
+            {!selectable(a) && <p>利用できません</p>}
           </ion-label>
           {!review && (
             <ion-checkbox
               aria-label={(a.display_name ?? '受信箱') + ' ' + a.id}
-              disabled={busy || a.status !== 'connected'}
+              disabled={busy || !selectable(a)}
               checked={selection.includes(a.id)}
               onionChange={(e: Event) => {
-                if (!current() || running.current || a.status !== 'connected') return
+                if (!current() || running.current || !selectable(a)) return
                 const checked = evChecked(e)
                 select((prev) => [...prev.filter((i) => i !== a.id), ...(checked ? [a.id] : [])])
               }}

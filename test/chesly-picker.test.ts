@@ -13,7 +13,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
-async function setup() {
+async function setup(other = second) {
   const h = await harness(configured({ chesly: { apiKey: key, owner, revision } }))
   h.env.nav.selectTab('settings')
   await vi.waitFor(() => expect($('[data-testid="nav-modes"]')).toBeTruthy())
@@ -23,13 +23,14 @@ async function setup() {
     Response.json(
       url.endsWith('/me')
         ? { user: { id: 'usr_demo' }, key: { id: 'key_a', scope: 'read' } }
-        : { accounts: [account, second] },
+        : { accounts: [account, other] },
     ),
   )
   vi.stubGlobal('fetch', fetch)
   await click(byText('受信箱を選ぶ'))
   await click(byText('一覧を取得'))
   await vi.waitFor(() => expect(top().textContent).toContain(account.display_name))
+  if (other !== second) expect($('ion-checkbox[aria-label*="acct_b"]').hasAttribute('disabled')).toBe(true)
   await ion($('ion-checkbox[aria-label*="acct_demo"]'), 'ionChange', { checked: true })
   await click(byText('選択内容を確認'))
   expect(top().textContent).not.toContain(second.display_name)
@@ -160,4 +161,31 @@ it('explains suspended access in private mode while retaining offline revocation
   await click(byText('許可を解除する'))
   await vi.waitFor(() => expect(h.store.get().modes.some((m) => m.inboxes)).toBe(false))
   expect(fetch).toHaveBeenCalledTimes(4)
+})
+it.each([
+  { ...second, id: 'acct_b' + 'a'.repeat(59) },
+  { ...second, network: 'a'.repeat(33) },
+])('disallows an inbox outside chat query bounds %o', async (other) => {
+  await setup(other)
+})
+it('confirms replacement even when the selected count stays the same', async () => {
+  const { h } = await setup()
+  await click(byText('この受信箱を許可'))
+  await vi.waitFor(() => expect(h.store.get().modes.some((m) => m.inboxes)).toBe(true))
+  await click(byText('受信箱を選ぶ'))
+  await click(byText('一覧を取得'))
+  await vi.waitFor(() => expect(top().textContent).toContain(second.display_name))
+  await ion($('ion-checkbox[aria-label*="acct_demo"]'), 'ionChange', { checked: false })
+  await ion($('ion-checkbox[aria-label*="acct_b"]'), 'ionChange', { checked: true })
+  await click(byText('選択内容を確認'))
+  h.overlays.toasts.length = 0
+  await click(byText('この受信箱を許可'))
+  await vi.waitFor(() =>
+    expect(h.store.get().modes.find((m) => m.id === 'conversation')?.inboxes?.accounts).toEqual([
+      { id: second.id, network: second.network },
+    ]),
+  )
+  await vi.waitFor(() =>
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: '受信箱の選択を保存しました', tone: 'success' }),
+  )
 })
