@@ -13,6 +13,7 @@ import { Weather } from '../weather'
 import { Briefs, type SavedBrief } from './briefs'
 import { LensCalendar, nextLine } from './calendar'
 import { readerPages, readerText } from './reader'
+import { TaskColumns } from './task-columns'
 
 type Choice = HubTool | 'weather'
 type Options = Settings['hub']
@@ -43,6 +44,7 @@ const blank: Frame = { layout: startLayout(), text: { main: '', status: '' }, im
 
 /** Only owns Start. Never forwards a wake or a page transition to a recording action. */
 export class IdleHub {
+  private remote: TaskColumns | undefined
   private calendar: LensCalendar | undefined
   private connection: string | undefined
   private screen: 'tools' | 'modes' | 'tasks' | 'detail' = 'tools'
@@ -66,6 +68,7 @@ export class IdleHub {
     private redraw: () => void,
     private translate: boolean,
     private agenda?: Agenda,
+    private lensTasks?: import('../google-task-lens').TaskLens,
   ) {
     this.briefs = new Briefs(db, redraw)
     this.weather = new Weather(redraw, now)
@@ -76,6 +79,8 @@ export class IdleHub {
     this.rows = undefined
   }
   leave() {
+    this.remote?.close()
+    this.remote = undefined
     this.briefs.clear()
     this.calendar?.close()
     this.calendar = undefined
@@ -99,7 +104,12 @@ export class IdleHub {
       const prior = this.rows?.[this.index]
       this.rows = rows
       const pos = rows?.findIndex((r) => r.id === prior?.id) ?? -1
-      this.index = pos < 0 ? Math.max(0, Math.min(this.index, (rows?.length ?? 0) - 1)) : pos
+      this.index =
+        this.index === -1 && this.lensTasks?.available()
+          ? -1
+          : pos < 0
+            ? Math.max(0, Math.min(this.index, (rows?.length ?? 0) - 1))
+            : pos
       if (this.screen === 'detail' && (pos < 0 || rows?.[pos]?.revision !== prior?.revision)) {
         this.screen = 'tasks'
         this.pages = []
@@ -177,6 +187,8 @@ export class IdleHub {
       const main = base.text.main ?? ''
       return { ...base, text: { ...base.text, main: main.slice(0, -LENS_TEXT.startHint.length) + HUB.backHint } }
     }
+    if (this.remote) return this.remote.frame(status)
+    if (this.index === -1 && !this.lensTasks?.available()) this.index = 0
     if (h.style !== 'plain' || this.screen !== 'tools') this.observe()
     else this.unsubscribe()
     if (this.screen !== 'tools') return this.tasks(status)
@@ -235,7 +247,17 @@ export class IdleHub {
     const rows = this.rows
     let main: string = rows === null ? HUB.retry : rows ? HUB.empty : HUB.loading
     let footer = HUB.tasks
-    if (rows?.length) {
+    if (this.lensTasks?.available() && this.screen === 'tasks') {
+      const labels = ['全リスト', ...(rows?.map((row) => row.title) ?? [])]
+      if (!rows?.length) labels.push(main)
+      const at = this.index + 1
+      const start = Math.max(0, Math.min(at - 3, labels.length - 7))
+      main = labels
+        .slice(start, start + 7)
+        .map((title, i) => fitLine((start + i === at ? '● ' : '　') + readerText(title).replace(/\s+/g, ' '), width))
+        .join('\n')
+      if (rows?.length) footer += '　' + pageMarker(at, labels.length)
+    } else if (rows?.length) {
       footer += '　' + pageMarker(this.index, rows.length)
       if (this.screen === 'detail') {
         main = this.pages[this.page]!
@@ -265,6 +287,15 @@ export class IdleHub {
       this.redraw()
       return 'woke'
     }
+    if (this.remote) {
+      if (g.kind === 'longPress') return
+      if (!this.remote.input(g)) {
+        this.remote.close()
+        this.remote = undefined
+      }
+      this.redraw()
+      return 'handled'
+    }
     if (this.calendar) {
       if (g.kind === 'doubleClick') {
         this.calendar.close()
@@ -290,7 +321,7 @@ export class IdleHub {
           this.calendar = new LensCalendar(this.agenda, this.db, this.now(), this.redraw)
         else if (this.selected === 'record') this.screen = 'modes'
         else if (this.selected === 'tasks') {
-          this.index = 0
+          this.index = this.lensTasks?.available() ? -1 : 0
           this.screen = 'tasks'
         } else {
           this.redraw()
@@ -300,6 +331,14 @@ export class IdleHub {
         this.selected = this.tools[(this.tools.indexOf(this.selected) + delta + this.tools.length) % this.tools.length]!
     } else if (this.screen === 'detail') {
       this.page = Math.max(0, Math.min(this.page + delta, this.pages.length - 1))
+    } else if (this.lensTasks?.available() && delta) {
+      this.index = Math.max(-1, Math.min(this.index + delta, this.rows === null ? 0 : (this.rows?.length ?? 0) - 1))
+    } else if (this.index === -1 && g.kind === 'click') {
+      const access = this.lensTasks?.open(() => {
+        this.remote = undefined
+        this.redraw()
+      })
+      if (access) this.remote = new TaskColumns(access, this.redraw)
     } else if (this.rows === null && g.kind === 'click') this.unsubscribe()
     else if (this.rows?.length) {
       this.index = Math.max(0, Math.min(this.index + delta, this.rows.length - 1))

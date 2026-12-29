@@ -13,9 +13,17 @@ const page = z.object({
     .regex(/^[!-~]{1,2048}$/)
     .optional(),
 })
+function sameView(source: Source, access: Source) {
+  return (
+    source.account === access.account &&
+    source.signal === access.signal &&
+    source.settings === access.settings &&
+    taskReader(access).live()
+  )
+}
 function candidates(source: Source) {
   const { token, settings, account } = source
-  const { live, get, unsafe, failure } = taskReader(source)
+  const { unsafe } = taskReader(source)
   function candidate({ id, title }: z.infer<typeof list>, position: number) {
     const visible = title.replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
     if (
@@ -31,7 +39,10 @@ function candidates(source: Source) {
       title,
       position,
       matches: (selected?: string) => selected === id,
-      async confirm() {
+      async confirm(access = source) {
+        const { live, get, unsafe, failure } = taskReader(access)
+        if (!sameView(source, access)) return failure('cancelled')
+        if (unsafe(id) || unsafe(title)) return failure('unsafe')
         try {
           const result = list.parse(await get(endpoint + '/' + id))
           if (!live()) throw 'cancelled'
@@ -45,6 +56,16 @@ function candidates(source: Source) {
   }
   return candidate
 }
+export async function googleDefaultList(source: Source) {
+  const { get, live, failure } = taskReader(source)
+  try {
+    const item = list.parse(await get(endpoint + '/@default'))
+    if (!live()) throw 'cancelled'
+    return { id: item.id, title: candidates(source)(item, 1).title }
+  } catch (error) {
+    return failure(error)
+  }
+}
 export async function googleListName(source: Source, id: string) {
   const { get, live, unsafe, failure } = taskReader(source)
   try {
@@ -57,17 +78,24 @@ export async function googleListName(source: Source, id: string) {
   }
 }
 export function googleTaskLists(source: Source) {
-  const candidate = candidates(source)
-  const { live, get, unsafe, failure } = taskReader(source)
   async function load(
+    access: Source,
     cursor?: string,
     seen = new Set<string>(),
     tokens = new Set<string>(),
   ): Promise<
     | { error: Failure }
-    | { items: ReturnType<typeof candidate>[]; incomplete: boolean; next?: () => ReturnType<typeof load> }
+    | {
+        items: ReturnType<ReturnType<typeof candidates>>[]
+        incomplete: boolean
+        next?: (renewed?: Source) => ReturnType<typeof load>
+      }
   > {
+    if (!sameView(source, access)) return { error: 'cancelled' }
+    const candidate = candidates(access)
+    const { live, get, unsafe, failure } = taskReader(access)
     try {
+      if (cursor && unsafe(cursor)) throw 'unsafe'
       const url = new URL(endpoint)
       url.searchParams.set('maxResults', '100')
       if (cursor) url.searchParams.set('pageToken', cursor)
@@ -84,12 +112,12 @@ export function googleTaskLists(source: Source) {
         incomplete,
         items: items.map((item, index) => candidate(item, seen.size + index + 1)),
         ...(nextPageToken && !incomplete
-          ? { next: () => load(nextPageToken, ids, new Set(tokens).add(nextPageToken)) }
+          ? { next: (renewed = access) => load(renewed, nextPageToken, ids, new Set(tokens).add(nextPageToken)) }
           : {}),
       }
     } catch (error) {
       return failure(error)
     }
   }
-  return () => load()
+  return () => load(source)
 }

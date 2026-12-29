@@ -213,6 +213,7 @@ export interface LifecycleDeps {
   readonly verifyHindsight?: (settings: Settings) => Promise<boolean>
   readonly onFinalized?: () => void
   /** §94 source and opaque connection generation. No generation means disconnected. */
+  readonly lensTasks?: import('../google-task-lens').TaskLens
   readonly agenda?: import('../agenda').Agenda
   readonly resumeAgenda?: () => void
   readonly meetingGeneration?: () => string | undefined
@@ -528,7 +529,7 @@ export class LifecycleController implements AppController {
         if (!this.renderer.hasFailedWrites) this.setStatus('display', null)
       },
     })
-    this.hub = new IdleHub(d.db, this.now, () => this.lens.render(), !!d.translation, d.agenda)
+    this.hub = new IdleHub(d.db, this.now, () => this.lens.render(), !!d.translation, d.agenda, d.lensTasks)
     if (d.agenda)
       this.unsubs.push(
         d.agenda.subscribe(() => {

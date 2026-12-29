@@ -272,3 +272,4 @@ module.
 - §218 src/ui/markdown-panel.tsx reviews selected Markdown files for transactional local import via src/vault.ts. See vault and vault-ui tests.
 - §§244–245 src/google-task-create.ts and src/ui/google-task-outbox.tsx handle confirmed creation, uncertain outcomes and explicit recovery. See test/google-task-{create,outbox}.test.ts.
 - §§246–247 src/google-task-conditional.ts, src/google-task-linked.ts and src/ui/google-task-changes.tsx handle reviewed edits, deletion and recovery. See test/google-task-{conditional,linked,changes}.test.ts.
+- §248 src/google-task-lens.ts binds the phone credential to read-only browsing in src/lifecycle/task-columns.ts and hub.ts. See test/google-task-{browse,lens}.test.ts.
