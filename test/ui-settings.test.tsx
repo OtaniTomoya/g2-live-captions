@@ -233,6 +233,15 @@ describe('設定 > AI provider records', () => {
     expect(s3.activeLlmId).toBeNull()
   })
 
+  it('blocks a Todoist token before an unsaved provider test', async () => {
+    const apiKey = 'a'.repeat(40)
+    const h = await harness(configured({ todoist: { apiKey, generation: crypto.randomUUID() } }))
+    await openLlmList(h)
+    await click($('[data-record]'))
+    await input($('[data-field="apiKey"]'), apiKey)
+    expect(disabled($('[data-testid="test-provider"]'))).toBe(true)
+    expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
+  })
   it('blocks testing and saving a stored bookmark token as an AI key', async () => {
     const apiKey = 'synthetic-bookmark-key'
     const h = await harness(

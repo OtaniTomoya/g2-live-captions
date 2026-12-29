@@ -18,8 +18,8 @@ import type { ChannelStatus } from '../browser-channel'
 import { pairingCode } from '../browser-protocol'
 import {
   type ConversationAI,
-  containsBookmarkKey,
   containsCredential,
+  containsIntegrationKey,
   containsStoredKey,
   conversationAI,
   conversationSetupMessages,
@@ -187,6 +187,7 @@ export type SttFactory = (
 export interface LifecycleDeps {
   readonly bridge: SessionBridge
   readonly db: AppDB
+  readonly settingsCurrent?: () => Promise<boolean>
   readonly getSettings: () => Settings
   readonly updateSettings: (fn: (s: Settings) => Settings) => Promise<void>
   readonly locate?: Locate
@@ -5093,8 +5094,10 @@ export class LifecycleController implements AppController {
   }
 
   async testLlm(record: LlmRecord): Promise<TestResult> {
-    if (containsBookmarkKey(record.endpoint.apiKey, this.d.getSettings()))
-      return { ok: false, message: 'ブックマークのキーは使用できません' }
+    if (this.d.settingsCurrent && !(await this.d.settingsCurrent()))
+      return { ok: false, message: '設定を確認できません。開き直してください。' }
+    if (containsIntegrationKey(record.endpoint.apiKey, this.d.getSettings()))
+      return { ok: false, message: '他の連携用のキーは使用できません' }
     if (this.startHolds) return { ok: false, message: this.holdReason }
     const r = await this.trackCall(() =>
       (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings(), {
@@ -5108,8 +5111,10 @@ export class LifecycleController implements AppController {
   }
 
   async testStt(record: SttRecord): Promise<TestResult> {
-    if (containsBookmarkKey(record.endpoint.apiKey, this.d.getSettings()))
-      return { ok: false, message: 'ブックマークのキーは使用できません' }
+    if (this.d.settingsCurrent && !(await this.d.settingsCurrent()))
+      return { ok: false, message: '設定を確認できません。開き直してください。' }
+    if (containsIntegrationKey(record.endpoint.apiKey, this.d.getSettings()))
+      return { ok: false, message: '他の連携用のキーは使用できません' }
     if (unsafeSpeechModel(record, this.d.getSettings())) return { ok: false, message: 'モデル名にキーは使えません' }
     if (this.d.getSettings().localSpeech) return { ok: false, message: '端末内の認識を選択中です。' }
     if (this.startHolds) return { ok: false, message: this.holdReason }

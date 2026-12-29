@@ -1670,3 +1670,32 @@ it('does not retry terminal provider errors on foreground (§117)', async () => 
     await c.dispose()
   }
 })
+
+it.each([true, false])('rejects Todoist credentials before unsaved provider tests, current=%s', async (current) => {
+  const settingsCurrent = vi.fn(async () => current)
+  const testStt = vi.fn(),
+    testLlm = vi.fn()
+  const s = configured()
+  const db = new AppDB(crypto.randomUUID())
+  dbs.push(db)
+  const c = new TranslateController({
+    bridge: fakeBridge().bridge,
+    getSettings: () => s,
+    db,
+    transport: new StubTransport(),
+    textIntervalMs: 0,
+    testStt,
+    testLlm,
+    settingsCurrent,
+  })
+  const apiKey = 'a'.repeat(40)
+  if (current) s.todoist = { apiKey, generation: crypto.randomUUID() }
+  const stt = structuredClone(s.sttProviders[0]!)
+  const llm = structuredClone(s.llmProviders[0]!)
+  stt.endpoint.apiKey = apiKey
+  llm.endpoint.apiKey = 'prefix' + apiKey
+  expect((await c.testStt(stt)).ok).toBe(false)
+  expect((await c.testLlm(llm)).ok).toBe(false)
+  expect(testStt).not.toHaveBeenCalled()
+  expect(testLlm).not.toHaveBeenCalled()
+})
