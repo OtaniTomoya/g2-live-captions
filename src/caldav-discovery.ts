@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { createTodo, readTodo } from './caldav-content'
+import { createTodo, readTodo, updateTodo } from './caldav-content'
 import { listProperties, memberName, strongTag, taskCollections, taskQuery, taskResources } from './caldav-lists'
 import { caldavPassword, containsStoredKey, type Settings } from './config'
 import { abortable } from './llm/client'
@@ -21,7 +21,8 @@ type Request =
   | { method: 'PROPFIND' }
   | { method: 'REPORT' }
   | { method: 'GET'; member: string; etag: string | null }
-  | { method: 'PUT'; member: string; dispatch: () => void; take: () => Promise<string> }
+  | { method: 'DELETE'; member: string; etag: string; dispatch: () => void }
+  | { method: 'PUT'; member: string; etag?: string; dispatch: () => void; take: () => Promise<string> }
 async function request(
   { origin, password, signal, active, authorized, unsafe }: Source,
   selected: string | undefined,
@@ -41,9 +42,10 @@ async function request(
     const collection = new URL(home.href + (selected === undefined ? '' : selected + '/'))
     const get = operation.method === 'GET'
     const put = operation.method === 'PUT'
-    if ((get || put) && (!selected || !memberName.test(operation.member) || hidden(operation.member)))
+    const remove = operation.method === 'DELETE'
+    if ((get || put || remove) && (!selected || !memberName.test(operation.member) || hidden(operation.member)))
       return { error: 'unsafe' as const }
-    if (get && operation.etag !== null && (!strongTag.test(operation.etag) || hidden(operation.etag)))
+    if ('etag' in operation && operation.etag != null && (!strongTag.test(operation.etag) || hidden(operation.etag)))
       return { error: 'unsafe' as const }
     const url = collection.href + ('member' in operation ? operation.member : '')
     if (hidden(url) || !(await current()) || !live()) return { error: 'cancelled' as const }
@@ -53,11 +55,11 @@ async function request(
         ? taskQuery
         : listProperties
     if ((put && !(await current())) || !live()) return { error: 'cancelled' as const }
-    if (put) operation.dispatch()
+    if (put || remove) operation.dispatch()
     const response = await abortable(
       fetch(url, {
         method: operation.method,
-        ...(get ? {} : { body: payload }),
+        ...(get || remove ? {} : { body: payload }),
         signal: deadline,
         credentials: 'omit',
         cache: 'no-store',
@@ -65,26 +67,35 @@ async function request(
         referrerPolicy: 'no-referrer',
         headers: {
           Authorization: 'Basic ' + encoded,
-          ...(put
-            ? { 'Content-Type': 'text/calendar; charset=utf-8', 'If-None-Match': '*' }
-            : get
-              ? operation.etag
-                ? { 'If-Match': operation.etag }
-                : {}
-              : {
-                  Depth: selected === undefined || operation.method === 'REPORT' ? '1' : '0',
-                  'Content-Type': 'application/xml; charset=utf-8',
-                }),
+          ...(remove
+            ? { 'If-Match': operation.etag }
+            : put
+              ? {
+                  'Content-Type': 'text/calendar; charset=utf-8',
+                  ...(operation.etag ? { 'If-Match': operation.etag } : { 'If-None-Match': '*' }),
+                }
+              : get
+                ? operation.etag
+                  ? { 'If-Match': operation.etag }
+                  : {}
+                : {
+                    Depth: selected === undefined || operation.method === 'REPORT' ? '1' : '0',
+                    'Content-Type': 'application/xml; charset=utf-8',
+                  }),
         },
       }),
       deadline,
     )
     const tag = response.headers.get('ETag')
     const validTag = tag !== null && strongTag.test(tag) && !hidden(tag)
-    if (put) {
+    if (put || remove) {
       void response.body?.cancel().catch(() => {})
       if (
-        response.status !== 201 ||
+        (remove
+          ? response.status !== 204
+          : operation.etag
+            ? ![200, 204].includes(response.status)
+            : response.status !== 201) ||
         response.redirected ||
         (tag !== null && !validTag) ||
         !(await current()) ||
@@ -284,4 +295,62 @@ export async function selectedCaldavName(context: ReadSource) {
   const name = result.lists?.[0]?.name
   if (!name || !context.active()) throw Error()
   return name
+}
+
+type Dispatch = Awaited<ReturnType<typeof import('./task-links').reserveLinkedWrite>>['take']
+
+export async function changeLinkedTodo(
+  context: ReadSource,
+  name: string,
+  observed: Observation,
+  take: Dispatch,
+  dispatch: () => void,
+) {
+  const review = structuredClone(context.review)
+  const source = accountSource(context, review)
+  const list = review.list
+  if (!list) throw Error()
+  const check = async () => {
+    const result = await discoverTasks(source, list)
+    if (result.lists?.[0]?.name !== name) throw Error()
+  }
+  await check()
+  const page = await request(source, list, { method: 'REPORT' })
+  if (page.error) throw Error()
+  const rows = taskResources(page.xml, page.collection, page.hidden)
+  const uids = new Set<string>()
+  let found: { member: string; etag: string; uid: string } | undefined
+  for (const { member, etag, raw } of rows) {
+    const parsed = readTodo(raw, context.settings)
+    if (!parsed) continue
+    if (uids.has(parsed.uid)) throw Error()
+    uids.add(parsed.uid)
+    if ((await digest(JSON.stringify([list, member, parsed.uid]))) === observed.remote)
+      found = { member, etag, uid: parsed.uid }
+  }
+  if (!found || (await digest(found.etag)) !== observed.version) throw Error()
+  const { member, etag, uid } = found
+  await check()
+  const before = await request(source, list, { method: 'GET', member, etag })
+  if (before.error) throw Error()
+  const parsed = readTodo(before.xml, context.settings)
+  if (!parsed || parsed.uid !== uid || JSON.stringify(parsed.value) !== JSON.stringify(observed.value)) throw Error()
+  const plan = await take()
+  if (plan.remote !== observed.remote || plan.version !== observed.version) throw Error()
+  if (plan.kind === 'delete') {
+    const response = await request(source, list, { method: 'DELETE', member, etag, dispatch })
+    if (response.error) throw Error()
+    return { remote: observed.remote, deleted: true as const }
+  }
+  const value = { ...parsed.value, ...plan.patch }
+  const encoded = updateTodo(before.xml, value, context.settings, new Date())
+  if (!encoded) throw Error()
+  const put = await request(source, list, { method: 'PUT', member, etag, dispatch, take: async () => encoded })
+  if (put.error) throw Error()
+  await check()
+  const after = await request(source, list, { method: 'GET', member, etag: put.tag })
+  if (after.error || !after.tag || after.tag === etag) throw Error()
+  const verified = readTodo(after.xml, context.settings)
+  if (!verified || verified.uid !== uid || JSON.stringify(verified.value) !== JSON.stringify(value)) throw Error()
+  return { remote: observed.remote, version: await digest(after.tag), value }
 }

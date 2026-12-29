@@ -13,6 +13,7 @@ import { caldavOrigin } from '../providers'
 import { reviewChoice } from '../task-choice'
 import { todoistCurrent } from '../todoist-account'
 import { probeTodoist } from '../todoist-projects'
+import { CaldavLinked } from './caldav-linked'
 import { CaldavOutbox } from './caldav-outbox'
 import { evChecked, evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
@@ -418,6 +419,7 @@ function CaldavLists({ account }: { account: string }) {
     true,
   )
   const [open, set] = useState(false)
+  const [linked, compare] = useState<string>()
   const [outbox, send] = useState<string>()
   const [inbox, receive] = useState<string>()
 
@@ -427,7 +429,9 @@ function CaldavLists({ account }: { account: string }) {
     <ion-list inset>
       <ion-list-header>タスク専用リスト</ion-list-header>
       <Hint>{value.list ? '選択済みです。一覧で確認できます。' : '未選択です。'}</Hint>
-      {outbox && outbox === value.generation ? (
+      {linked && linked === value.generation ? (
+        <CaldavLinked key={linked} generation={linked} close={() => compare(undefined)} />
+      ) : outbox && outbox === value.generation ? (
         <CaldavOutbox key={outbox} generation={outbox} pending={value.pending} close={() => send(undefined)} />
       ) : inbox && inbox === value.generation ? (
         <TaskInbox key={inbox} generation={inbox} service="caldav" close={() => receive(undefined)} />
@@ -452,6 +456,18 @@ function CaldavLists({ account }: { account: string }) {
           >
             リストの設定
           </ion-button>
+          {value.generation && value.links.length > 0 && (
+            <ion-button
+              expand="block"
+              data-testid="dav-linked"
+              onClick={() => {
+                say('')
+                compare(value.generation)
+              }}
+            >
+              {value.unresolved > Number(!!value.pending) ? '連携済みの変更を確認' : '連携済みのタスクを比較'}
+            </ion-button>
+          )}
           {value.generation && (
             <ion-button
               expand="block"
