@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { inboxRef } from './chesly-inboxes'
+import { inboxGrant, inboxRef, queryInbox } from './chesly-inboxes'
+import { type Chat, chatPage, checkedChat, type Inbox, messagePage, sameChat } from './chesly-messages'
 import {
   cheslyOwner,
   cheslyToken,
@@ -9,6 +10,7 @@ import {
   unsafeCheslyOwner,
 } from './config'
 import { abortable } from './llm/client'
+import type { Mode } from './modes'
 import { CHESLY_API } from './providers'
 import { limitedBody } from './search'
 import { SECRET_FORMATS } from './secret-formats'
@@ -54,6 +56,50 @@ type Source = {
   expected?: Identity | undefined
 }
 const known = (s: string) => SECRET_FORMATS.some((re) => s.search(re) >= 0)
+function reader({ settings, token, signal, current, verify }: Source) {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)])
+  const live = () => !deadline.aborted && !settings.privateMode && current()
+  const valid = async () => live() && (await abortable(verify(), deadline)) && live()
+  async function get(path: string, bytes = 65536) {
+    const url = CHESLY_API + path
+    if (containsStoredKey(url, settings)) return { error: 'unsafe' } as const
+    if (!(await valid()) || !live()) return { error: 'cancelled' } as const
+    const response = await abortable(
+      fetch(url, {
+        method: 'GET',
+        headers: { Authorization: 'Bearer ' + token },
+        signal: deadline,
+        redirect: 'error',
+        cache: 'no-store',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+      }),
+      deadline,
+    )
+    if (response.status !== 200 || response.redirected || !live()) {
+      void response.body?.cancel().catch(() => {})
+      return {
+        error: !live()
+          ? 'cancelled'
+          : response.status === 402
+            ? 'plan'
+            : response.status === 429
+              ? 'rate'
+              : [401, 403].includes(response.status)
+                ? 'access'
+                : 'unavailable',
+      } as const
+    }
+    const data: unknown = await abortable(limitedBody(response, deadline, bytes).json(), deadline)
+    return { data }
+  }
+  const unsafe = (s: string) =>
+    [s, s.normalize('NFKC'), s.replace(/\p{Default_Ignorable_Code_Point}/gu, '').normalize('NFKC')].some(
+      (value) => known(value) || containsStoredKey(value, settings) || value.includes(token),
+    )
+
+  return { valid, get, unsafe }
+}
 export async function discoverChesly({
   settings,
   token,
@@ -65,50 +111,11 @@ export async function discoverChesly({
   try {
     if (!cheslyToken.safeParse(token).success || transientKeyConflict(token, { ...settings, chesly: null }))
       return { error: 'unsafe' }
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)])
-    const live = () => !deadline.aborted && !settings.privateMode && current()
-    const valid = async () => live() && (await abortable(verify(), deadline)) && live()
-    async function get(path: '/v1/me' | '/v1/accounts') {
-      const url = CHESLY_API + path
-      if (containsStoredKey(url, settings)) return { error: 'unsafe' } as const
-      if (!(await valid())) return { error: 'cancelled' } as const
-      const response = await abortable(
-        fetch(url, {
-          method: 'GET',
-          headers: { Authorization: 'Bearer ' + token },
-          signal: deadline,
-          redirect: 'error',
-          cache: 'no-store',
-          credentials: 'omit',
-          referrerPolicy: 'no-referrer',
-        }),
-        deadline,
-      )
-      if (response.status !== 200 || response.redirected || !live()) {
-        void response.body?.cancel().catch(() => {})
-        return {
-          error: !live()
-            ? 'cancelled'
-            : response.status === 402
-              ? 'plan'
-              : response.status === 429
-                ? 'rate'
-                : [401, 403].includes(response.status)
-                  ? 'access'
-                  : 'unavailable',
-        } as const
-      }
-      const data: unknown = await abortable(limitedBody(response, deadline, 65536).json(), deadline)
-      return { data }
-    }
+    const { valid, get, unsafe } = reader({ settings, token, signal, current, verify })
     const me = await get('/v1/me')
     if (me.error) return { error: me.error }
     const { user, key } = identity.parse(me.data)
     const owner = cheslyOwner.parse({ user: user.id, key: key.id, scope: key.scope })
-    const unsafe = (s: string) =>
-      [s, s.normalize('NFKC'), s.replace(/\p{Default_Ignorable_Code_Point}/gu, '').normalize('NFKC')].some(
-        (value) => known(value) || containsStoredKey(value, settings) || value.includes(token),
-      )
     if (unsafeCheslyOwner(owner, settings) || owner.user.includes(token) || owner.key.includes(token))
       return { error: 'unsafe' }
     if (expected && (owner.user !== expected.user || owner.key !== expected.key || owner.scope !== expected.scope))
@@ -122,4 +129,65 @@ export async function discoverChesly({
   } catch {
     return { error: signal.aborted ? 'cancelled' : 'unavailable' }
   }
+}
+
+type ReadSource = Pick<Source, 'settings' | 'current' | 'verify' | 'signal'> & { mode: Mode | null; inbox: Inbox }
+type Failure = Extract<Discovery, { error: unknown }>
+type Result<T> = { data: T } | Failure
+async function readInbox<T>(
+  source: ReadSource,
+  read: (api: ReturnType<typeof reader>, inbox: Inbox) => Promise<Result<T>>,
+): Promise<Result<T>> {
+  const { settings, mode } = source
+  const linked = settings.chesly
+  if (!linked || settings.privateMode) return { error: 'access' }
+  try {
+    const inbox = queryInbox.parse(source.inbox)
+    const match = (a: Inbox) => a.id === inbox.id && a.network === inbox.network
+    if (mode !== null) {
+      const grant = inboxGrant.safeParse(mode.inboxes)
+      if (
+        !grant.success ||
+        grant.data.mode !== mode.id ||
+        grant.data.name !== mode.name ||
+        grant.data.revision !== linked.revision ||
+        !grant.data.accounts.some(match)
+      )
+        return { error: 'access' }
+    }
+    const auth = {
+      ...source,
+      token: linked.apiKey,
+      expected: linked.owner,
+      signal: AbortSignal.any([source.signal, AbortSignal.timeout(20000)]),
+    }
+    const discovery = await discoverChesly(auth)
+    if ('error' in discovery) return discovery
+    if (!discovery.accounts.some((a) => match(a) && a.status === 'connected')) return { error: 'changed' }
+    const api = reader(auth)
+    const result = await read(api, inbox)
+    return (await api.valid()) ? result : { error: 'cancelled' }
+  } catch {
+    return { error: source.signal.aborted ? 'cancelled' : 'unavailable' }
+  }
+}
+export function listCheslyChats(source: ReadSource) {
+  return readInbox<ReturnType<typeof chatPage>>(source, async ({ get, unsafe }, inbox) => {
+    const query = new URLSearchParams({ account_id: inbox.id, network: inbox.network, archived: 'false', limit: '50' })
+    const r = await get('/v1/chats?' + query, 262144)
+    if (r.error) return { error: r.error }
+    return { data: chatPage(r.data, inbox, unsafe) }
+  })
+}
+export function listCheslyMessages(source: ReadSource, selected: Chat) {
+  return readInbox<ReturnType<typeof messagePage>>(source, async ({ get, unsafe }, inbox) => {
+    const target = checkedChat(selected, inbox, unsafe)
+    const path = '/v1/chats/' + target.id
+    const check = await get(path)
+    if (check.error) return { error: check.error }
+    if (!sameChat(check.data, inbox, target)) return { error: 'changed' }
+    const r = await get(path + '/messages?limit=25', 524288)
+    if (r.error) return { error: r.error }
+    return { data: messagePage(r.data, target, unsafe) }
+  })
 }

@@ -10,6 +10,7 @@ import { BookmarkAsk } from './bookmark-ask'
 import { ChatHistory } from './chat-history'
 import { useChatPhoto } from './chat-photo'
 import { AttachedSession, SessionPicker } from './chat-session'
+import { CheslyReader } from './chesly-reader'
 import { CodeAnswer } from './code-answer'
 import { evChecked, evValue, Hint, Page } from './common'
 import { EditorVoice } from './dictation'
@@ -234,6 +235,29 @@ function StandardChat() {
         >
           会話を添付
         </ion-item>
+        {settings.chesly && !settings.privateMode && !controller.demo && (
+          <ion-item
+            button={true}
+            data-testid="chesly-read"
+            disabled={op.busy || listening || voice.busy || !!attachment || !!image.photo || image.blocked}
+            onClick={() => {
+              if (
+                op.busy ||
+                listening ||
+                voice.busy ||
+                attachment ||
+                image.photo ||
+                image.blocked ||
+                settings !== store.get().settings
+              )
+                return
+              voice.reset()
+              op.env.nav.push(<CheslyReader settings={settings} />)
+            }}
+          >
+            受信箱を開く（Chesly）
+          </ion-item>
+        )}
         {!settings.privateMode &&
           (['raindrop', 'karakeep'] as const).map((service) => {
             const row = settings.bookmarks[service]

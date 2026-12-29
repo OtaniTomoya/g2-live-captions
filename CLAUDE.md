@@ -302,3 +302,4 @@ module.
 - §280 src/tessie-command.ts limits phone-confirmed vehicle operations and verifies the current state before dispatch. See test/tessie-{command,control}.test.ts.
 - §§281–282 src/chesly.ts verifies identity and lists accounts for src/ui/chesly.tsx. See test/chesly-*.test.ts.
 - §283 src/chesly-inboxes.ts validates mode grants, src/ui/chesly-picker.tsx selects inboxes. See test/chesly-picker.test.ts and test/lifecycle-controller.test.ts.
+- §§284–285 src/chesly.ts and src/chesly-messages.ts validate scoped GETs and text. src/ui/chesly-grant.ts checks local permission, src/ui/chesly-reader.tsx shows volatile excerpts. See test/chesly-{scope,grant,reader}.test.ts.

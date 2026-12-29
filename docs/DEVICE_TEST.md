@@ -1448,3 +1448,8 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 - Connect two synthetic inboxes. Save one for a mode, verify the second remains unchecked, long IDs wrap, unavailable accounts cannot be selected and only identity/account GETs occur. Cover or background during confirmation. Returning must hide names and cancel the edit.
 - Change the selection during a conversation, terminate the app and restore the interrupted conversation. Verify no new grant is inherited. Check copy, rename, credential replacement and portable restore require fresh consent. In private mode without connectivity, revoke the selection and verify it stays cleared after reopening.
+
+### §§284–285 Chesly reader
+
+- Use synthetic chat and email accounts with a read-only key. From standard Ask, check no reads on opening. Choose an inbox and a chat separately. Verify one account and network per chat list, no search terms, writes, remote images or LLM calls. Inspect long labels, HTML as text, missing dates, edit and truncation hints, empty and partial results.
+- Repeat in a session with just one inbox granted. Verify a different account is absent. Revoke permission, leave, cover, hide or wait five minutes during loading and after display. No stale body on return. Check failure feedback on a disconnected account or network. Confirm the app retains no messages in history or backups.
