@@ -1,9 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { googleTasksClient } from '../calendar-connection'
-import { reviewImport } from '../google-task-import'
 import { googleTaskItems, type Item } from '../google-task-items'
+import { reviewImport } from '../task-import'
 import type { Selection } from '../task-links'
 import type { Observation } from '../task-sync'
+import { todoistItems } from '../todoist-projects'
 import { Hint } from './common'
 import { useData, useEnv } from './env'
 import { useExport } from './use-export'
@@ -11,7 +12,7 @@ import { useExport } from './use-export'
 type Reader = ReturnType<typeof googleTaskItems>
 type Page = Exclude<Awaited<ReturnType<Reader['load']>>, { error: string }>
 type Preview = NonNullable<Awaited<ReturnType<typeof reviewImport>>>
-type Batch = { selection: Selection; reader: Reader; page: Page }
+type Batch = { selection: Selection; reader: Reader | ReturnType<typeof todoistItems>; page: Page }
 const labels = {
   pending: '送信結果が未確認です',
   conflict: '変更が競合しています',
@@ -32,7 +33,15 @@ export function Summary({ value }: { value: Observation }) {
     </ion-label>
   )
 }
-export function TaskInbox({ generation, close }: { generation: string; close: () => void }) {
+export function TaskInbox({
+  generation,
+  close,
+  service = 'google',
+}: {
+  service?: 'google' | 'todoist'
+  generation: string
+  close: () => void
+}) {
   const { store, overlays } = useEnv()
   const { settings } = useData()
   const start = useRef(settings)
@@ -40,17 +49,26 @@ export function TaskInbox({ generation, close }: { generation: string; close: ()
   useLayoutEffect(() => {
     if (start.current !== settings) lock()
   }, [settings])
-  const client = googleTasksClient(store)
+  const todoist = service === 'todoist'
+  const provider = todoist ? 'Todoist' : 'Google'
+  const client = todoist ? undefined : googleTasksClient(store)
   const [batch, set] = useState<Batch>()
   const [preview, show] = useState<Preview>()
   const [busy, wait] = useState(false)
   const [message, say] = useState('')
   const running = useRef(false)
   async function selection() {
-    const record = settings.googleTasks
-    if (!active() || settings.privateMode || !record || !(await store.verifyCalendar(record, 'googleTasks')))
+    const record = todoist ? settings.todoist : settings.googleTasks
+    if (
+      !active() ||
+      settings.privateMode ||
+      !record ||
+      !(todoist
+        ? await store.verifyTodoist(settings)
+        : settings.googleTasks && (await store.verifyCalendar(settings.googleTasks, 'googleTasks')))
+    )
       throw Error()
-    const row = await store.db.taskSelections.get('google')
+    const row = await store.db.taskSelections.get(service)
     if (!active() || !row || row.account !== record.generation || row.generation !== generation) throw Error()
     return row
   }
@@ -74,20 +92,25 @@ export function TaskInbox({ generation, close }: { generation: string; close: ()
   }
   async function load(previous?: Batch) {
     const selected = await selection()
-    const token = await client.token(signal)
+    const token = client ? await client.token(signal) : settings.todoist?.apiKey
+    if (!token) throw Error()
     await selection()
     const source = {
       account: selected.account,
       token,
       settings,
       signal,
-      current: () => active() && client.validAccess(token),
+      current: () => active() && (!client || client.validAccess(token)),
     }
-    const reader = googleTaskItems(source, selected.list)
+    const reader = client
+      ? googleTaskItems(source, selected.list)
+      : todoistItems({ ...source, verifyTodoist: store.verifyTodoist }, selected, () =>
+          store.db.taskSelections.get('todoist'),
+        )
     const page = await (previous?.page.next ? previous.page.next(source) : reader.load())
     if (!active()) return
     if ('error' in page) {
-      if (page.error === 'access') client.rejectAccess()
+      if (page.error === 'access') client?.rejectAccess()
       set(undefined)
       say(
         page.error === 'rate'
@@ -117,7 +140,7 @@ export function TaskInbox({ generation, close }: { generation: string; close: ()
         settings,
         active,
         verified: async () => !!(await selection()),
-        rejectAccess: () => client.rejectAccess(),
+        rejectAccess: () => client?.rejectAccess(),
       },
       batch.selection,
       item,
@@ -141,7 +164,7 @@ export function TaskInbox({ generation, close }: { generation: string; close: ()
           ? '端末のタスクと対応付けを削除します。編集内容と期限は失われます。議事録の原文は残ります。'
           : action.kind === 'createLocal'
             ? '同じ題名があっても別のタスクとして追加します。'
-            : 'Google側は変更しません。'),
+            : provider + '側は変更しません。'),
       confirm: labels[action.kind],
       signal,
       destructive: remove,
@@ -156,7 +179,10 @@ export function TaskInbox({ generation, close }: { generation: string; close: ()
   return (
     <div ref={anchor}>
       <Hint>
-        選択中のリストから1件ずつ取り込みます。Google の予定日時と繰り返しは取り込めません。期限は予定日とは別です。
+        {todoist
+          ? '選択中のプロジェクトの未完了タスクを1件ずつ取り込みます。'
+          : '選択中のリストから1件ずつ取り込みます。'}
+        {provider} の予定日時と繰り返しは取り込めません。期限は予定日とは別です。
       </Hint>
       <ion-button fill="clear" onClick={lock}>
         閉じる
@@ -185,13 +211,15 @@ export function TaskInbox({ generation, close }: { generation: string; close: ()
           {preview.kind === 'conflict' && <Hint>両方の内容を確認してください。自動で上書きしません。</Hint>}
           {preview.kind === 'pending' && <Hint>先に送信結果を確認してください。</Hint>}
           {preview.kind === 'upload' && (
-            <Hint>端末の変更があるため取り込めません。「連携済みのタスク」で変更を確認してください。</Hint>
+            <Hint>
+              端末の変更があるため取り込めません。{!todoist && '「連携済みのタスク」で変更を確認してください。'}
+            </Hint>
           )}
-          <Hint>Google の内容</Hint>
+          <Hint>{provider} の内容</Hint>
           <ion-item>
             <Summary value={preview.incoming} />
           </ion-item>
-          {preview.scheduled && <Hint>Google に予定日があります。</Hint>}
+          {preview.scheduled && <Hint>{provider} に予定日があります。</Hint>}
           {preview.apply && (
             <ion-button
               data-testid="tasks-apply"

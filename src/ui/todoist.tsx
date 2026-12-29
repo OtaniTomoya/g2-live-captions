@@ -6,6 +6,7 @@ import { probeTodoist } from '../todoist-projects'
 import { evChecked, evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
 import { useRecords } from './people'
+import { TaskInbox } from './task-inbox'
 import { Picker } from './task-picker'
 import { useExport } from './use-export'
 
@@ -209,13 +210,16 @@ function Projects({ account }: { account: string }) {
     true,
   )
   const [open, set] = useState(false)
+  const [inbox, receive] = useState<string>()
   const [message, say] = useState('')
   if (!value) return notice
   return (
     <ion-list inset>
       <ion-list-header>個人用プロジェクト</ion-list-header>
       <Hint>{value.list ? '選択済みです。一覧で選択中のプロジェクトを確認できます。' : '未選択です。'}</Hint>
-      {open ? (
+      {inbox && inbox === value.generation ? (
+        <TaskInbox service="todoist" generation={inbox} close={() => receive(undefined)} />
+      ) : open ? (
         <Picker
           review={value}
           close={() => set(false)}
@@ -225,16 +229,30 @@ function Projects({ account }: { account: string }) {
           }}
         />
       ) : (
-        <ion-button
-          expand="block"
-          data-testid="lists-open"
-          onClick={() => {
-            say('')
-            set(true)
-          }}
-        >
-          プロジェクトの設定
-        </ion-button>
+        <>
+          {value.generation && (
+            <ion-button
+              expand="block"
+              data-testid="tasks-inbox"
+              onClick={() => {
+                say('')
+                receive(value.generation)
+              }}
+            >
+              未完了タスクの取り込み
+            </ion-button>
+          )}
+          <ion-button
+            expand="block"
+            data-testid="lists-open"
+            onClick={() => {
+              say('')
+              set(true)
+            }}
+          >
+            プロジェクトの設定
+          </ion-button>
+        </>
       )}
       {message && <Hint>{message}</Hint>}
     </ion-list>

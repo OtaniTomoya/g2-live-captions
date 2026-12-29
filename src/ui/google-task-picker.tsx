@@ -4,9 +4,9 @@ import { reviewChoice } from '../task-choice'
 import { Hint } from './common'
 import { useEnv } from './env'
 import { TaskChanges } from './google-task-changes'
-import { TaskInbox } from './google-task-inbox'
 import { TaskOutbox } from './google-task-outbox'
 import { useRecords } from './people'
+import { TaskInbox } from './task-inbox'
 import { Picker } from './task-picker'
 export function GoogleTaskPicker({ account }: { account: string }) {
   const { store } = useEnv()
