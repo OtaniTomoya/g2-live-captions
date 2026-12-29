@@ -14,6 +14,7 @@ import {
   UnreadableSettings,
   validResetId,
 } from './config'
+import { recoverDashboard, resetDashboard } from './dashboard-permission'
 import { dashboardStorage, dashboardWarning } from './dashboard-storage'
 import { AppDB } from './db'
 import { startLayout } from './glasses/layout'
@@ -22,7 +23,7 @@ import { taskLens } from './google-task-lens'
 import { BridgeHost, wireFull } from './host'
 import { loadRestore, type SessionBridge } from './lifecycle/controller'
 import { placeTimeout } from './place'
-import { dashboardSite } from './providers'
+import { dashboardOrigin, dashboardSite } from './providers'
 import { STATUS_TEXT } from './status'
 import { resetTaskConnections } from './task-links'
 import { TranslateController } from './translate/controller'
@@ -237,14 +238,6 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
   for (;;) {
     showStartup(root, '保存データを読み込んでいます…')
     const native = bridge && bridgeKeyValueStore(bridge, root)
-    if (native && bridge && dashboardSite()) {
-      native.dashboard = dashboardStorage(
-        bridgeKeyValueStore(bridge),
-        bridgeKeyValueStore(bridge),
-        bridgeKeyValueStore(bridge),
-        typeof navigator.locks?.request === 'function' ? navigator.locks : undefined,
-      )
-    }
     const kv = native ?? (import.meta.env.DEV ? demoSettings() : null)
     if (!kv) return
     let db: AppDB | undefined
@@ -256,6 +249,15 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       })
       db = await withTimeout(opening)
       opening = undefined
+      const previousDashboard = await withTimeout(db.dashboard.get('current'))
+      if (native && bridge && (dashboardSite() || (previousDashboard && previousDashboard.state !== 'off'))) {
+        native.dashboard = dashboardStorage(
+          bridgeKeyValueStore(bridge),
+          bridgeKeyValueStore(bridge),
+          bridgeKeyValueStore(bridge),
+          typeof navigator.locks?.request === 'function' ? navigator.locks : undefined,
+        )
+      }
       const deletion = await withTimeout(db.deletion.get('all'))
       if (deletion) {
         releaseInput ??= host?.holdStartupInput()
@@ -264,7 +266,11 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       }
       if (native?.dashboard) {
         try {
-          await native.dashboard.recover()
+          await recoverDashboard(
+            db,
+            native.dashboard,
+            typeof navigator.locks?.request === 'function' ? dashboardOrigin() : undefined,
+          )
         } catch {
           db.close()
           releaseInput ??= host?.holdStartupInput()
@@ -298,7 +304,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         try {
           if (!db) throw new Error('missing database')
           try {
-            await native.dashboard?.clear(native.unchanged)
+            if (native.dashboard) await resetDashboard(db, native.dashboard, native.unchanged)
           } catch {
             db.close()
             await new Promise<void>((retry) => showStartup(root, dashboardWarning, retry))

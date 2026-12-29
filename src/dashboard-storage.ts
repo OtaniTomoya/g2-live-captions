@@ -42,13 +42,16 @@ export function dashboardStorage(
       await put(brief, briefKey, '')
     }
   }
+  async function present() {
+    return (await marker.get(dirtyKey)) || (await version.get(versionKey)) || (await brief.get(briefKey))
+  }
   async function recover() {
-    if ((await marker.get(dirtyKey)) || (!locks && ((await version.get(versionKey)) || (await brief.get(briefKey)))))
-      await erase()
+    if (await marker.get(dirtyKey)) await erase()
   }
   return {
-    clear: (pending?: () => Promise<boolean>, afterClear?: () => Promise<void>) =>
+    clear: (pending?: () => Promise<boolean>, afterClear?: () => Promise<void>, onlyIfPresent = false) =>
       cleanup(async () => {
+        if (onlyIfPresent && !(await present().catch(() => true))) return
         if (pending && !(await pending())) throw Error()
         try {
           await erase()

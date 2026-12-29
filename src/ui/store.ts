@@ -20,7 +20,8 @@ import {
   todoistRecord,
   validResetId,
 } from '../config'
-import { dashboardWarning } from '../dashboard-storage'
+import { resetDashboard } from '../dashboard-permission'
+import { DashboardCleanupError, dashboardWarning } from '../dashboard-storage'
 import {
   type AppDB,
   changeFolder,
@@ -445,7 +446,16 @@ export class AppStore {
         if (changed && !active()) throw new ExpiredScreen()
         const persist = () => this.persistSettings(next, tasksChanged || changed)
         if (next.privateMode && !this.data.settings.privateMode && this.kv.dashboard) {
-          await this.kv.dashboard.clear(undefined, persist)
+          let writing = false
+          try {
+            await resetDashboard(this.db, this.kv.dashboard, undefined, async () => {
+              writing = true
+              await persist()
+            })
+          } catch (error) {
+            if (!writing) throw new DashboardCleanupError()
+            throw error
+          }
         } else if (changed && next[service]) {
           try {
             await this.persistSettings(next, tasksChanged || changed)

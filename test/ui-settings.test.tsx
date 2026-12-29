@@ -2005,6 +2005,19 @@ describe('プライベートモード', () => {
     },
   )
 
+  it('warns when the dashboard pending record cannot be stored', async () => {
+    const h = await harness()
+    const { dashboardStorage } = await import('../src/dashboard-storage')
+    const kv = { get: async () => '', set: async () => true }
+    Object.assign(h.kv, { dashboard: dashboardStorage(kv, kv, kv, undefined) })
+    vi.spyOn(h.db.dashboard, 'put').mockRejectedValueOnce(Error('quota'))
+    h.env.nav.selectTab('settings')
+    await settle()
+    await ion($('[data-field="privateMode"]'), 'ionChange', { checked: true })
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toContain('カードを外し'))
+    expect(h.store.get().settings.privateMode).toBe(false)
+  })
+
   it('warns when the dashboard copy cannot be removed before privacy', async () => {
     const h = await harness()
     const { dashboardStorage } = await import('../src/dashboard-storage')

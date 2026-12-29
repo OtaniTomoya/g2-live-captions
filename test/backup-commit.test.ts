@@ -385,3 +385,39 @@ it.each([null, crypto.randomUUID()])(
     expect(await target.sessions.get(id)).toBeDefined()
   },
 )
+
+it.each(['active', 'pending'] as const)(
+  'blocks restoring new content under a %s dashboard permission',
+  async (state) => {
+    const generation = crypto.randomUUID()
+    const id = 'current'
+    await target.dashboard.put(
+      state === 'active'
+        ? { id, generation, state, origin: 'https://example.invalid', tasks: true, recap: false }
+        : { id, generation, state },
+    )
+    await expect(restore()).rejects.toMatchObject({ reason: 'unavailable' })
+    expect(await target.sessions.count()).toBe(0)
+    expect((await target.dashboard.get(id))?.generation).toBe(generation)
+  },
+)
+it('never restores widget grants and invalidates older approval screens', async () => {
+  const generation = crypto.randomUUID()
+  await db.dashboard.put({
+    id: 'current',
+    state: 'active',
+    generation,
+    origin: 'https://example.invalid',
+    tasks: true,
+    recap: false,
+  })
+  const previous = crypto.randomUUID()
+  await target.dashboard.put({ id: 'current', state: 'off', generation: previous })
+  const { bytes } = await run()
+  expect(new TextDecoder().decode(bytes)).not.toContain(generation)
+  await restore()
+  const current = await target.dashboard.get('current')
+  expect(current?.state).toBe('off')
+  expect(current?.generation).not.toBe(previous)
+  expect(current?.generation).not.toBe(generation)
+})
