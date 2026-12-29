@@ -3,6 +3,7 @@ import type { Settings } from './config'
 import type { AppDB } from './db'
 import { googleTaskAccountCurrent } from './google-task-account'
 import type { googleTaskItems, Item } from './google-task-items'
+import { caldavAccount } from './personal-task-account'
 import { commitIncoming, type Selection } from './task-links'
 import { compareLinkedTask, proposeNewTask, taskObservation } from './task-sync'
 import { TaskExpired, type TaskRow } from './tasks'
@@ -10,7 +11,15 @@ import { todoistCurrent } from './todoist-account'
 import type { todoistItems } from './todoist-projects'
 
 type Removal = ReturnType<ReturnType<typeof todoistItems>['deletion']>
+export type CaldavReader = {
+  service: 'caldav'
+  generation: string
+  account: string
+  list: string
+  verify: (item: Item) => Promise<{ ok: true } | { error: 'changed' }>
+}
 type Reader =
+  | CaldavReader
   | Removal
   | ReturnType<typeof googleTaskItems>
   | ReturnType<typeof todoistItems>
@@ -27,13 +36,18 @@ type Receipt = Parameters<typeof commitIncoming>[1]
 async function check(db: AppDB, selection: Selection) {
   const saved = await db.taskSelections.get(selection.service)
   if (
-    (selection.service !== 'google' && selection.service !== 'todoist') ||
+    !['google', 'todoist', 'caldav'].includes(selection.service) ||
     !saved ||
     saved.account !== selection.account ||
     saved.list !== selection.list ||
     saved.generation !== selection.generation ||
+    (selection.service === 'caldav' && saved.importStamp !== selection.importStamp) ||
     (await db.deletion.count()) ||
-    !(await (selection.service === 'todoist' ? todoistCurrent : googleTaskAccountCurrent)(db, selection.account))
+    !(await (selection.service === 'caldav'
+      ? caldavAccount.current
+      : selection.service === 'todoist'
+        ? todoistCurrent
+        : googleTaskAccountCurrent)(db, selection.account))
   )
     throw new TaskExpired()
   return saved
@@ -43,9 +57,11 @@ export async function reviewImport(owner: Owner, chosen: Selection, observation:
   const selection = structuredClone(chosen)
   const item = structuredClone(observation)
   const { remote, value, version } = item
+  const caldav = selection.service === 'caldav'
   const todoist = selection.service === 'todoist'
   if (
     reader.service !== selection.service ||
+    (reader.service === 'caldav' && (reader.generation !== selection.generation || value === 'deleted')) ||
     (reader.service === 'todoist' &&
       (reader.generation !== selection.generation ||
         ('baseline' in reader
@@ -56,13 +72,13 @@ export async function reviewImport(owner: Owner, chosen: Selection, observation:
   const current = () =>
     active() &&
     !settings.privateMode &&
-    (todoist ? settings.todoist : settings.googleTasks)?.generation === selection.account
+    (caldav ? settings.caldav : todoist ? settings.todoist : settings.googleTasks)?.generation === selection.account
   if (reader.account !== selection.account || reader.list !== selection.list || !current() || Dexie.currentTransaction)
     throw new TaskExpired()
   const tables = [
     db.taskSelections,
     db.taskLinks,
-    todoist ? db.todoistEpoch : db.googleTasksEpoch,
+    caldav ? db.caldavEpoch : todoist ? db.todoistEpoch : db.googleTasksEpoch,
     db.tasks,
     db.deletion,
   ]
@@ -104,7 +120,13 @@ export async function reviewImport(owner: Owner, chosen: Selection, observation:
   const preview = {
     local: row ? taskObservation(row) : null,
     detail: row
-      ? { category: row.category, urgent: row.urgent, createdAt: row.createdAt, minute: row.minuteId !== undefined }
+      ? {
+          category: row.category,
+          urgent: row.urgent,
+          createdAt: row.createdAt,
+          minute: row.minuteId !== undefined,
+          imported: row.imported,
+        }
       : null,
     incoming: structuredClone(item.value),
     scheduled: item.scheduled,

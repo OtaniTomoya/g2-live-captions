@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { caldavTasks } from '../caldav-discovery'
 import { googleTasksClient } from '../calendar-connection'
 import { googleTaskItems, type Item } from '../google-task-items'
+import { reviewChoice } from '../task-choice'
 import { reviewImport } from '../task-import'
 import type { Selection } from '../task-links'
 import type { Observation } from '../task-sync'
@@ -12,6 +14,7 @@ import { useExport } from './use-export'
 type Reader = ReturnType<typeof googleTaskItems>
 type Page = Exclude<Awaited<ReturnType<Reader['load']>>, { error: string }>
 type Preview = NonNullable<Awaited<ReturnType<typeof reviewImport>>> & {
+  position: number
   completion: { at: string; position: number } | undefined
 }
 type Batch = { selection: Selection; reader: Parameters<typeof reviewImport>[3]; page: Page }
@@ -73,7 +76,7 @@ export function TaskInbox({
   close,
   service = 'google',
 }: {
-  service?: 'google' | 'todoist'
+  service?: 'google' | 'todoist' | 'caldav'
   generation: string
   close: () => void
 }) {
@@ -84,9 +87,10 @@ export function TaskInbox({
   useLayoutEffect(() => {
     if (start.current !== settings) lock()
   }, [settings])
+  const caldav = service === 'caldav'
   const todoist = service === 'todoist'
-  const provider = todoist ? 'Todoist' : 'Google'
-  const client = todoist ? undefined : googleTasksClient(store)
+  const provider = caldav ? 'CalDAV' : todoist ? 'Todoist' : 'Google'
+  const client = caldav || todoist ? undefined : googleTasksClient(store)
   const [windowEnd, until] = useState<number>()
   const [batch, set] = useState<Batch>()
   const [preview, show] = useState<Preview>()
@@ -94,14 +98,16 @@ export function TaskInbox({
   const [message, say] = useState('')
   const running = useRef(false)
   async function selection() {
-    const record = todoist ? settings.todoist : settings.googleTasks
+    const record = caldav ? settings.caldav : todoist ? settings.todoist : settings.googleTasks
     if (
       !active() ||
       settings.privateMode ||
       !record ||
-      !(todoist
-        ? await store.verifyTodoist(settings)
-        : settings.googleTasks && (await store.verifyCalendar(settings.googleTasks, 'googleTasks')))
+      !(caldav
+        ? await store.verifyCaldav(settings)
+        : todoist
+          ? await store.verifyTodoist(settings)
+          : settings.googleTasks && (await store.verifyCalendar(settings.googleTasks, 'googleTasks')))
     )
       throw Error()
     const row = await store.db.taskSelections.get(service)
@@ -132,6 +138,39 @@ export function TaskInbox({
   }
   async function load(previous?: Batch, end = windowEnd) {
     const selected = await selection()
+    if (caldav) {
+      const review = await reviewChoice(store.db, selected.account, 'caldav')
+      if (
+        review.generation !== selected.generation ||
+        review.list !== selected.list ||
+        review.stamp !== selected.importStamp
+      )
+        throw Error()
+      const page = await caldavTasks({ settings, review, active, signal, verify: store.verifyCaldav })
+      if (!page.items) throw Error()
+      const items = page.items.map(({ remote, version, value }) => ({ remote, version, value, scheduled: false }))
+      const reader = {
+        service: 'caldav' as const,
+        account: selected.account,
+        generation: selected.generation,
+        list: selected.list,
+        async verify(item: Item) {
+          const target = page.items.find((entry) => entry.remote === item.remote)
+          const result = await target?.verify()
+          if (
+            !result ||
+            item.version !== result.version ||
+            item.remote !== result.remote ||
+            JSON.stringify(item.value) !== JSON.stringify(result.value)
+          )
+            return { error: 'changed' as const }
+          return { ok: true as const }
+        },
+      }
+      if (!(await store.verifyCaldav(settings, review)) || !active()) throw Error()
+      set({ selection: selected, reader, page: { items, unsupported: page.skipped, incomplete: false } })
+      return
+    }
     const token = client ? await client.token(signal) : settings.todoist?.apiKey
     if (!token) throw Error()
     await selection()
@@ -192,7 +231,7 @@ export function TaskInbox({
       say('この項目は取り込めません。端末側の変更や未確認の処理がないか確認してください。')
       return
     }
-    show({ ...action, completion: item.completedAt ? { at: item.completedAt, position } : undefined })
+    show({ ...action, position, completion: item.completedAt ? { at: item.completedAt, position } : undefined })
   }
   async function approve(action: Preview) {
     if (!action.apply) return
@@ -212,6 +251,7 @@ export function TaskInbox({
     const accepted = await overlays.confirm({
       header: labels[action.kind] + 'しますか？',
       message:
+        (caldav ? '表示中の' + action.position + '件目です。' : '') +
         info +
         '繰り返しのない単独のタスクであることを確認してください。' +
         (remove
@@ -234,7 +274,9 @@ export function TaskInbox({
     <div ref={anchor}>
       <Hint>
         {todoist ? '選択中のプロジェクトから1件ずつ取り込みます。' : '選択中のリストから1件ずつ取り込みます。'}
-        {provider} の予定日時と繰り返しは取り込めません。期限は予定日とは別です。
+        {caldav
+          ? '未完了と完了済みが対象です。時刻付き期限や繰り返しは対象外です。復元や移動、連携解除後は重複することがあります。区別できない場合は取り込まないでください。'
+          : provider + ' の予定日時と繰り返しは取り込めません。期限は予定日とは別です。'}
       </Hint>
       <ion-button fill="clear" onClick={lock}>
         閉じる
@@ -244,7 +286,10 @@ export function TaskInbox({
       {todoist && windowEnd !== undefined && <CompletionRange {...interval(windowEnd)} />}
       {preview ? (
         <>
-          <ion-list-header>{labels[preview.kind]}</ion-list-header>
+          <ion-list-header>
+            {labels[preview.kind]}
+            {caldav ? '（表示中の' + preview.position + '件目）' : ''}
+          </ion-list-header>
           {preview.local && (
             <>
               <Hint>端末の現在の内容</Hint>
@@ -256,7 +301,7 @@ export function TaskInbox({
           {preview.detail && (
             <Hint>
               {preview.detail.category}　{preview.detail.urgent ? '緊急' : '通常'}　
-              {preview.detail.minute ? '議事録から登録' : '個別に登録'}
+              {preview.detail.minute ? '議事録から登録' : preview.detail.imported ? '外部から取り込み' : '個別に登録'}
               <br />
               登録日時　{new Date(preview.detail.createdAt).toLocaleString('ja-JP')}
             </Hint>
@@ -266,9 +311,11 @@ export function TaskInbox({
           {preview.kind === 'upload' && (
             <Hint>
               端末の変更があるため取り込めません。
-              {todoist
-                ? '「連携済みのタスクを比較」で変更を確認してください。'
-                : '「連携済みのタスク」で変更を確認してください。'}
+              {caldav
+                ? '端末とサーバーの内容を確認してください。'
+                : todoist
+                  ? '「連携済みのタスクを比較」で変更を確認してください。'
+                  : '「連携済みのタスク」で変更を確認してください。'}
             </Hint>
           )}
           <Hint>{provider} の内容</Hint>
@@ -289,6 +336,7 @@ export function TaskInbox({
               onClick={() => run(() => approve(preview))}
             >
               {labels[preview.kind]}
+              {caldav ? '（表示中の' + preview.position + '件目）' : ''}
             </ion-button>
           )}
           <ion-button fill="clear" disabled={busy} onClick={() => show(undefined)}>
@@ -356,7 +404,7 @@ export function TaskInbox({
           </ion-button>
           {batch && (
             <>
-              {todoist ? (
+              {todoist || caldav ? (
                 <Hint>
                   このページの表示は{batch.page.items.length}件、対象外は{batch.page.unsupported}件です。
                 </Hint>
@@ -371,6 +419,7 @@ export function TaskInbox({
                   data-testid={'task-incoming-' + index}
                   onClick={() => run(() => choose(batch, item, index + 1))}
                 >
+                  {caldav && <span slot="start">{index + 1}</span>}
                   <Summary
                     value={item.value}
                     completion={item.completedAt ? { at: item.completedAt, position: index + 1 } : undefined}
