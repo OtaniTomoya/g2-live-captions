@@ -2,7 +2,7 @@ import type { DurableObjectNamespace, RateLimit } from '@cloudflare/workers-type
 import { calculatePKCECodeChallenge, generateRandomState } from 'oauth4webapi'
 import { z } from 'zod'
 import { fields, unique } from './form'
-import { type Config, driveScope, type googleClient } from './google'
+import { type Config, driveScope, type googleClient, tasksScope } from './google'
 import type { Command } from './pair'
 
 export interface PairBindings {
@@ -42,13 +42,22 @@ export function providerPairing<C extends { SERVICE_ORIGIN: string; ENVELOPE_KEY
   type Env = PairBindings & C
   const microsoft = provider === 'microsoft'
 
+  const tasks = scope === tasksScope
   const drive = scope === driveScope
-  const title = microsoft ? 'OneDriveの連携' : drive ? 'Google ドライブの連携' : 'カレンダーの連携'
-  const info = microsoft
-    ? '会話の要約をWord文書に保存するため、このアプリ専用のフォルダー内でファイルの読み書きを許可します。'
-    : drive
-      ? 'このアプリで使うファイルの表示・編集・作成・削除を許可します。会話の要約を文書に保存するために使います。'
-      : '自分のメインカレンダーの予定を読み取ります。変更や追加はしません。'
+  const title = tasks
+    ? 'Google ToDo リストの連携'
+    : microsoft
+      ? 'OneDriveの連携'
+      : drive
+        ? 'Google ドライブの連携'
+        : 'カレンダーの連携'
+  const info = tasks
+    ? 'すべてのリストのタスクの読み取り、作成、編集、削除を許可します。アプリでは選んだリストのタスクだけを同期します。'
+    : microsoft
+      ? '会話の要約をWord文書に保存するため、このアプリ専用のフォルダー内でファイルの読み書きを許可します。'
+      : drive
+        ? 'このアプリで使うファイルの表示・編集・作成・削除を許可します。会話の要約を文書に保存するために使います。'
+        : '自分のメインカレンダーの予定を読み取ります。変更や追加はしません。'
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
   const random = (length: number) =>
     Array.from(crypto.getRandomValues(new Uint8Array(length)), (v) => alphabet[v % 32]).join('')
@@ -71,7 +80,13 @@ export function providerPairing<C extends { SERVICE_ORIGIN: string; ENVELOPE_KEY
       { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
     )
   }
-  const cookieName = microsoft ? '__Host-g2-onedrive' : drive ? '__Host-g2-drive' : '__Host-g2-calendar'
+  const cookieName = tasks
+    ? '__Host-g2-tasks'
+    : microsoft
+      ? '__Host-g2-onedrive'
+      : drive
+        ? '__Host-g2-drive'
+        : '__Host-g2-calendar'
   function redirect(location: string, value?: string) {
     const headers = new Headers({ Location: location })
     if (value)
@@ -89,7 +104,9 @@ export function providerPairing<C extends { SERVICE_ORIGIN: string; ENVELOPE_KEY
   }
   async function pair(env: Env, id: string, cmd: Command) {
     const stub = env.PAIRS.getByName(
-      await calculatePKCECodeChallenge(microsoft ? 'onedrive:' + id : drive ? 'drive:' + id : id),
+      await calculatePKCECodeChallenge(
+        tasks ? 'tasks:' + id : microsoft ? 'onedrive:' + id : drive ? 'drive:' + id : id,
+      ),
     )
     const res = await stub.fetch('https://internal.invalid/', { method: 'POST', body: JSON.stringify(cmd) })
     if (!res.ok) throw new Error()
@@ -115,11 +132,13 @@ export function providerPairing<C extends { SERVICE_ORIGIN: string; ENVELOPE_KEY
       const { confirmation, expires } = JSON.parse(await open(env, 'result', cookie(req)))
       if (expires <= Date.now()) throw new Error()
       return page(
-        (microsoft
-          ? '<p>許可後55秒以内、かつ連携開始から5分以内に確認してください。時間切れの場合は最初からやり直してください。</p>'
-          : drive
-            ? '<p>会話の要約を文書に保存するための連携です。</p>'
-            : '') +
+        (tasks
+          ? '<p>やることを同期するための連携です。</p>'
+          : microsoft
+            ? '<p>許可後55秒以内、かつ連携開始から5分以内に確認してください。時間切れの場合は最初からやり直してください。</p>'
+            : drive
+              ? '<p>会話の要約を文書に保存するための連携です。</p>'
+              : '') +
           '<p>この確認コードを元のアプリに入力してください。</p><strong>' +
           confirmation +
           '</strong>',

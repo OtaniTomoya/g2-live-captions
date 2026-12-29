@@ -14,6 +14,10 @@ export default defineConfig({
 
       { ...app, test: { name: 'phone', exclude: [...configDefaults.exclude, 'test/worker/**'] } },
       {
+        plugins: [cloudflareTest({ wrangler: { configPath: './worker/tasks/wrangler.jsonc' }, remoteBindings: false })],
+        test: { name: 'tasks-worker', include: ['test/worker/tasks-*.test.ts'] },
+      },
+      {
         plugins: [cloudflareTest({ wrangler: { configPath: './worker/drive/wrangler.jsonc' }, remoteBindings: false })],
         test: { name: 'drive-worker', include: ['test/worker/drive-*.test.ts'] },
       },
@@ -23,6 +27,7 @@ export default defineConfig({
           name: 'calendar-worker',
           include: ['test/worker/**/*.test.ts'],
           exclude: [
+            'test/worker/tasks-*.test.ts',
             'test/worker/drive-*.test.ts',
             'test/worker/onedrive-*.test.ts',
             'test/worker/reminder-*.test.ts',

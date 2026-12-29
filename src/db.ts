@@ -230,6 +230,7 @@ export class AppDB extends Dexie {
   folders!: EntityTable<Folder, 'id'>
   modes!: EntityTable<Mode, 'id'>
   obsEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
+  googleTasksEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
   davEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
   obsGrants!: EntityTable<import('./github-grants').GithubGrant, 'mode'>
   davGrants!: EntityTable<import('./github-grants').GithubGrant, 'mode'>
@@ -277,6 +278,7 @@ export class AppDB extends Dexie {
     this.version(19).stores({ reminders: 'id,at' })
     this.version(25).stores({ voices: 'id,modeId' })
     this.version(33).stores({ obsEpoch: 'id', obsGrants: 'mode' })
+    this.version(35).stores({ googleTasksEpoch: 'id' })
     this.version(34).stores({
       taskSelections: 'service,&generation',
       taskLinks: 'local,generation,&[generation+remote]',
@@ -922,6 +924,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.places.clear(),
       db.vault.clear(),
       db.obsEpoch.put({ id: 'current', revision: null }),
+      db.googleTasksEpoch.put({ id: 'current', revision: null }),
       db.davEpoch.put({ id: 'current', revision: null }),
       db.obsGrants.clear(),
       db.davGrants.clear(),

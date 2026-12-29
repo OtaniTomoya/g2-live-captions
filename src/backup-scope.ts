@@ -18,6 +18,7 @@ export const backupScope = {
   recordingLinks: 'excluded',
   vault: 'excluded',
   obsEpoch: 'excluded',
+  googleTasksEpoch: 'excluded',
   davEpoch: 'excluded',
   obsGrants: 'excluded',
   davGrants: 'excluded',

@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { CALENDAR_SCOPE, containsAccess } from './calendar'
 import { calendarEnvelope, newResetId, type Settings } from './config'
 import { abortable } from './llm/client'
-import { calendarOrigin, driveOrigin, oneDriveOrigin } from './providers'
+import { calendarOrigin, driveOrigin, oneDriveOrigin, tasksOrigin } from './providers'
 import { limitedBody } from './search'
 import type { Env } from './ui/env'
 
@@ -33,12 +33,14 @@ export class OneDriveRenewalError extends Error {
   }
 }
 export const ONEDRIVE_SCOPE = 'https://graph.microsoft.com/Files.ReadWrite.AppFolder'
-function connection(service: 'calendar' | 'drive' | 'onedrive') {
+export const TASKS_SCOPE = 'https://www.googleapis.com/auth/tasks'
+function connection(service: 'calendar' | 'drive' | 'onedrive' | 'googleTasks') {
+  const tasks = service === 'googleTasks'
   const microsoft = service === 'onedrive'
   const isDrive = service !== 'calendar'
-  const destination = microsoft ? oneDriveOrigin : isDrive ? driveOrigin : availableCalendar
+  const destination = tasks ? tasksOrigin : microsoft ? oneDriveOrigin : isDrive ? driveOrigin : availableCalendar
   const accessResponse = z.strictObject({
-    scope: z.literal(microsoft ? ONEDRIVE_SCOPE : isDrive ? DRIVE_SCOPE : CALENDAR_SCOPE),
+    scope: z.literal(tasks ? TASKS_SCOPE : microsoft ? ONEDRIVE_SCOPE : isDrive ? DRIVE_SCOPE : CALENDAR_SCOPE),
     access: z
       .string()
       .max(4096)
@@ -85,11 +87,13 @@ function connection(service: 'calendar' | 'drive' | 'onedrive') {
       if (microsoft && path === 'refresh')
         throw error instanceof OneDriveRenewalError ? error : new OneDriveRenewalError('unavailable')
       throw new Error(
-        microsoft
-          ? 'OneDriveに接続できませんでした。'
-          : isDrive
-            ? 'ドライブに接続できませんでした。'
-            : 'カレンダーに接続できませんでした。',
+        tasks
+          ? 'Google Tasksに接続できませんでした。'
+          : microsoft
+            ? 'OneDriveに接続できませんでした。'
+            : isDrive
+              ? 'ドライブに接続できませんでした。'
+              : 'カレンダーに接続できませんでした。',
       )
     }
   }
@@ -346,4 +350,5 @@ function connection(service: 'calendar' | 'drive' | 'onedrive') {
 }
 export const { client: calendarClient, revoke: revokeCalendar } = connection('calendar')
 export const { client: oneDriveClient } = connection('onedrive')
+export const { client: googleTasksClient, revoke: revokeGoogleTasks } = connection('googleTasks')
 export const { client: driveClient, revoke: revokeDrive } = connection('drive')

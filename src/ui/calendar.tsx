@@ -1,19 +1,40 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { availableCalendar, calendarClient, confirmation, driveClient, oneDriveClient } from '../calendar-connection'
-import { driveOrigin, oneDriveOrigin } from '../providers'
+import {
+  availableCalendar,
+  calendarClient,
+  confirmation,
+  driveClient,
+  googleTasksClient,
+  oneDriveClient,
+} from '../calendar-connection'
+import { driveOrigin, oneDriveOrigin, tasksOrigin } from '../providers'
 import { evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
 
-export function CalendarPage({ drive = false, microsoft = false }: { drive?: boolean; microsoft?: boolean }) {
+export function CalendarPage({
+  drive = false,
+  microsoft = false,
+  tasks = false,
+}: {
+  tasks?: boolean
+  drive?: boolean
+  microsoft?: boolean
+}) {
   const provider = microsoft ? 'Microsoft' : 'Google'
   const manual = provider + 'アカウントでこのアプリのアクセス許可を取り消してください。'
-  const service = microsoft ? 'onedrive' : drive ? 'drive' : 'calendar'
+  const service = tasks ? 'googleTasks' : microsoft ? 'onedrive' : drive ? 'drive' : 'calendar'
   const { store, controller, nav, overlays } = useEnv()
   const { settings } = useData()
   const calendar = settings[service]
-  const restricted = (drive || microsoft) && settings.privateMode
-  const client = microsoft ? oneDriveClient(store) : drive ? driveClient(store) : calendarClient(store)
-  const origin = microsoft ? oneDriveOrigin() : drive ? driveOrigin() : availableCalendar()
+  const restricted = (drive || microsoft || tasks) && settings.privateMode
+  const client = tasks
+    ? googleTasksClient(store)
+    : microsoft
+      ? oneDriveClient(store)
+      : drive
+        ? driveClient(store)
+        : calendarClient(store)
+  const origin = tasks ? tasksOrigin() : microsoft ? oneDriveOrigin() : drive ? driveOrigin() : availableCalendar()
   const [pair, setPair] = useState<Awaited<ReturnType<typeof client.begin>>>()
   const [code, type] = useState('')
   const [message, say] = useState('')
@@ -97,16 +118,20 @@ export function CalendarPage({ drive = false, microsoft = false }: { drive?: boo
       if (calendar) {
         if (
           !(await overlays.confirm({
-            header: microsoft
-              ? 'OneDriveの連携を解除しますか'
-              : drive
-                ? 'ドライブの連携を解除しますか'
-                : 'カレンダーの連携を解除しますか',
-            message: microsoft
-              ? '端末の連携情報を消します。保存した文書は残ります。' + manual
-              : drive
-                ? 'スマホの連携情報を消し、Googleの許可を取り消します。保存した文書は残ります。'
-                : 'スマホの連携情報と予定を消し、Googleの許可を取り消します。元の予定は消えません。',
+            header: tasks
+              ? 'Google Tasksの連携を解除しますか'
+              : microsoft
+                ? 'OneDriveの連携を解除しますか'
+                : drive
+                  ? 'ドライブの連携を解除しますか'
+                  : 'カレンダーの連携を解除しますか',
+            message: tasks
+              ? 'リストの選択と紐付けを消し、Googleの許可を取り消します。端末とGoogleのタスクは残ります。送信済みの変更は取り消せません。再取り込みで重複することがあります。'
+              : microsoft
+                ? '端末の連携情報を消します。保存した文書は残ります。' + manual
+                : drive
+                  ? 'スマホの連携情報を消し、Googleの許可を取り消します。保存した文書は残ります。'
+                  : 'スマホの連携情報と予定を消し、Googleの許可を取り消します。元の予定は消えません。',
             confirm: '解除する',
             destructive: true,
           }))
@@ -135,11 +160,13 @@ export function CalendarPage({ drive = false, microsoft = false }: { drive?: boo
           say('連携しました。')
           if (store.active() && (!mounted.current || nav.current() !== 'settings'))
             overlays.toast(
-              microsoft
-                ? 'OneDriveを連携しました。'
-                : drive
-                  ? 'ドライブを連携しました。'
-                  : 'カレンダーを連携しました。',
+              tasks
+                ? 'Google Tasksを連携しました。'
+                : microsoft
+                  ? 'OneDriveを連携しました。'
+                  : drive
+                    ? 'ドライブを連携しました。'
+                    : 'カレンダーを連携しました。',
             )
         }
       } else {
@@ -174,8 +201,21 @@ export function CalendarPage({ drive = false, microsoft = false }: { drive?: boo
   }
   const blocked = controller.demo || !origin || restricted
   return (
-    <Page title={microsoft ? 'OneDrive' : drive ? 'Google ドライブ' : 'Google カレンダー'} back={true}>
-      {microsoft ? (
+    <Page
+      title={tasks ? 'Google Tasks' : microsoft ? 'OneDrive' : drive ? 'Google ドライブ' : 'Google カレンダー'}
+      back={true}
+    >
+      {tasks ? (
+        <>
+          <Hint>
+            Google Tasks
+            のすべてのリストで、タスクの読み取り・作成・編集・削除を許可します。許可する前にブラウザでアカウントを確認してください。
+          </Hint>
+          <Hint>連携しただけではタスクを送信しません。リストの選択と同期はまだ利用できません。</Hint>
+          {restricted && <Hint>プライベート中は新たに連携できません。</Hint>}
+          {calendar && <Hint>認証や保存が中断した場合は、連携を解除してから再度連携してください。</Hint>}
+        </>
+      ) : microsoft ? (
         <>
           <Hint>
             会話の要約をWord文書にするため、OneDriveのこのアプリ専用フォルダーで読み書きを許可します。連携だけで会話は送信されません。許可する前にブラウザで保存先のアカウントを確認してください。職場や学校では管理者の承認が必要な場合があります。

@@ -42,6 +42,7 @@ export async function restoreDatabase(
           case 'usage':
           case 'noteEpoch':
           case 'obsEpoch':
+          case 'googleTasksEpoch':
           case 'davEpoch':
           case 'githubEpoch':
           case 'voiceClock':
