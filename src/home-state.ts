@@ -40,17 +40,19 @@ const hvac = z.object({
   temperature: z.number().nullish(),
 })
 const alarm = z.object({ code_arm_required: z.boolean().optional(), code_format: z.enum(['number', 'text']).nullish() })
+const cover = z.object({
+  current_position: z.number().min(0).max(100).nullish(),
+  device_class: z.string().max(64).optional(),
+})
+// Only compare format strings for freshness. Never run a server-supplied pattern.
+const lock = z.object({ code_format: z.string().max(512).nullish() })
 const response = z.object({
   entity_id: homeEntity,
   last_changed: z.iso.datetime({ offset: true }).optional(),
   state: z.string().max(32),
-  attributes: z.object({
-    current_position: z.number().min(0).max(100).nullish(),
-    device_class: z.string().max(64).optional(),
+  attributes: z.looseObject({
     supported_features: z.number().int().nonnegative().optional(),
     entity_id: z.unknown().optional(),
-    ...hvac.shape,
-    ...alarm.shape,
   }),
 })
 export function homeState(entity: string, raw: unknown) {
@@ -60,11 +62,16 @@ export function homeState(entity: string, raw: unknown) {
   if (attributes.entity_id !== undefined) return
   const domain = entity.split('.')[0] as keyof typeof domains
   const known = domains[domain].safeParse(state)
-  if (!known.success) return
+  const blind = cover.safeParse(domain === 'cover' ? attributes : {})
+  const climate = hvac.safeParse(domain === 'climate' ? attributes : {})
+  const panel = alarm.safeParse(domain === 'alarm_control_panel' ? attributes : {})
+  const key = lock.safeParse(domain === 'lock' ? attributes : {})
+  if (!known.success || !blind.success || !climate.success || !panel.success || !key.success) return
   return {
-    position: domain === 'cover' ? attributes.current_position : undefined,
-    climate: domain === 'climate' ? hvac.parse(attributes) : undefined,
-    alarm: domain === 'alarm_control_panel' ? alarm.parse(attributes) : undefined,
+    position: blind.data.current_position,
+    lockFormat: key.data.code_format,
+    climate: domain === 'climate' ? climate.data : undefined,
+    alarm: domain === 'alarm_control_panel' ? panel.data : undefined,
     changed: result.data.last_changed,
     domain,
     state: known.data,
@@ -73,6 +80,6 @@ export function homeState(entity: string, raw: unknown) {
       domain === 'lock' ||
       domain === 'alarm_control_panel' ||
       domain === 'script' ||
-      (domain === 'cover' && !['blind', 'curtain', 'shade', 'shutter'].includes(attributes.device_class ?? '')),
+      (domain === 'cover' && !['blind', 'curtain', 'shade', 'shutter'].includes(blind.data.device_class ?? '')),
   }
 }

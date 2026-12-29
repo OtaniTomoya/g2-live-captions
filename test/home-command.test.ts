@@ -192,3 +192,52 @@ it('allows opening a partly open cover but rejects movement since confirmation',
   expect(await r.send({ index: 0 })).toBe('expired')
   expect(get).toHaveBeenCalledTimes(2)
 })
+it('handles lock formats without evaluating a server regex or applying alarm rules', () => {
+  const attributes = { code_format: '^\\d{4}$', hvac_modes: false, current_position: 'irrelevant' }
+  const lock = make('lock', 'locked', attributes)
+  expect(choices(lock)[0]?.service).toBe('unlock')
+  expect(payload('lock.test', lock, { index: 0 })).toBeUndefined()
+  expect(payload('lock.test', lock, { index: 0, code: '0123' })).toEqual({
+    service: 'unlock',
+    fields: { entity_id: 'lock.test', code: '0123' },
+  })
+  expect(
+    homeState('alarm_control_panel.test', {
+      entity_id: 'alarm_control_panel.test',
+      state: 'disarmed',
+      attributes: { code_format: attributes.code_format },
+    }),
+  ).toBeUndefined()
+})
+it.each([
+  ['opening', 'opening', 45, 11, true],
+  ['closing', 'closing', 35, 11, true],
+  ['opening', 'closing', 45, 11, false],
+  ['opening', 'opening', 30, 11, false],
+  ['opening', 'opening', 45, 3, false],
+  ['closing', 'closed', 0, 11, false],
+] as const)(
+  'stops only continued movement %s to %s at %i with flags %i',
+  async (first, next, position, features, allowed) => {
+    const s = source()
+    s.entity = 'cover.demo'
+    s.settings.home!.devices[0]!.entity = s.entity
+    const sample = (state: string, current_position: number, supported_features: number) =>
+      Response.json({ entity_id: s.entity, state, attributes: { current_position, supported_features } })
+    get
+      .mockImplementationOnce(async () => sample(first, 40, 11))
+      .mockImplementationOnce(async () => sample(next, position, features))
+    const r = await review(s)
+    const result = await r.send({ index: 0 })
+    if (allowed)
+      expect(get).toHaveBeenNthCalledWith(
+        3,
+        origin + '/api/services/cover/stop_cover',
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ entity_id: s.entity }) }),
+      )
+    else {
+      expect(result).toBe('expired')
+      expect(get).toHaveBeenCalledTimes(2)
+    }
+  },
+)

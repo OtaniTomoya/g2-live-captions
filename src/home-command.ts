@@ -50,6 +50,13 @@ export async function inspect(source: Source) {
   const read = await readHomeDevice(source)
   if ('error' in read) return read
   const snapshot = JSON.stringify(read.device)
+  const initialPosition = read.device.position
+  function unchanged(next: Device, index: number) {
+    if (JSON.stringify(next) === snapshot) return true
+    if (choices(next)[index]?.service !== 'stop_cover' || initialPosition == null || next.position == null) return false
+    const advances = next.state === 'opening' ? next.position > initialPosition : next.position < initialPosition
+    return advances && JSON.stringify({ ...next, position: initialPosition }) === snapshot
+  }
   const started = performance.now()
   const date = Date.now()
   let used = false
@@ -67,7 +74,7 @@ export async function inspect(source: Source) {
     if (used || !current()) return 'expired' as const
     used = true
     const again = await readHomeDevice(source)
-    if (!current() || 'error' in again || JSON.stringify(again.device) !== snapshot) return 'expired' as const
+    if (!current() || 'error' in again || !unchanged(again.device, choice.index)) return 'expired' as const
     const { verify } = source
     const command = payload(entity, again.device, choice)
     const saved = settings.home

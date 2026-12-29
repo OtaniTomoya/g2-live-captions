@@ -411,7 +411,7 @@ function DeviceStatus({ settings, device, close }: { settings: Settings; device:
                 <ion-item>
                   <ion-input
                     ref={pin}
-                    label="警報コード"
+                    label={review.device.domain === 'lock' ? '鍵のコード' : '警報コード'}
                     type="password"
                     autocomplete="off"
                     autocapitalize="off"

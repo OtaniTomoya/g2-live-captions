@@ -10,7 +10,7 @@ export const modes = {
   fan_only: '送風',
   off: 'オフ',
 }
-export function choices({ domain, state, features, climate, alarm, position }: Device) {
+export function choices({ domain, state, features, climate, alarm, position, lockFormat }: Device) {
   const rows: Option[] = []
   const add = (service: string, label: string, feature = 0) => {
     if (!feature || (features & feature) !== 0) rows.push({ service, label })
@@ -38,6 +38,7 @@ export function choices({ domain, state, features, climate, alarm, position }: D
     case 'lock':
       if (state === 'locked') add('unlock', '解錠する')
       if (state === 'unlocked') add('lock', '施錠する')
+      if (lockFormat && rows[0]) rows[0].code = 'text'
       break
     case 'alarm_control_panel':
       if (state === 'disarmed') {
