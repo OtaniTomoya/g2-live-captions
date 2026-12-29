@@ -60,6 +60,8 @@ it.each([
   { vin: 'I'.repeat(17) },
   { token: '' },
   { token: token + '\n' },
+  { token: 'sk_live_' + 'a'.repeat(32) },
+  { token: 'rk_live_' + 'a'.repeat(32) },
   { token: 'sk-' + token },
   { token: 'github_pat_' + 'a'.repeat(50) },
   { current: () => false },

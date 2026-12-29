@@ -70,3 +70,23 @@ it('clears the previous snapshot on a failed refresh', async () => {
   await vi.waitFor(() => expect(top().textContent).toContain('トークンと権限'))
   for (const value of ['322 km', token, vin]) expect(top().textContent).not.toContain(value)
 })
+it('evaluates sample age at retrieval even on later renders', async () => {
+  const { fetch, h } = await setup()
+  const start = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start)
+  const timestamp = start - 299000
+  fetch.mockImplementationOnce(async () =>
+    Response.json({
+      ...sample,
+      charge_state: { ...sample.charge_state, timestamp },
+      vehicle_state: { ...sample.vehicle_state, timestamp },
+    }),
+  )
+  await click(byText('車両の状態を取得'))
+  await vi.waitFor(() => expect(top().textContent).toContain('322 km'))
+  expect(top().textContent).not.toContain('5分以上前')
+  clock.mockReturnValue(start + 2000)
+  await h.env.store.refreshSessions()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(top().textContent).not.toContain('5分以上前')
+})

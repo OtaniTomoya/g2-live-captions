@@ -3,6 +3,7 @@ import { containsStoredKey, hasDedicatedKey, type Settings, tessieKeyConflict } 
 import { abortable } from './llm/client'
 import { TESSIE_API } from './providers'
 import { limitedBody } from './search'
+import { SECRET_FORMATS } from './secret-formats'
 import { vehicleId, vehicleSnapshot } from './tessie-state'
 
 type VehicleSource = {
@@ -20,7 +21,9 @@ const accessToken = z
   .regex(/^[A-Za-z0-9._~+|/-]+=*$/)
   .refine(
     (value) =>
-      !hasDedicatedKey(value) && !/^(?:sk-|gsk_|tvly-|AIza|gh[pousr]_|xai-|ya29\.|Bearer|https?:)/i.test(value),
+      !SECRET_FORMATS.some((pattern) => value.search(pattern) >= 0) &&
+      !hasDedicatedKey(value) &&
+      !/^(?:sk-|gsk_|tvly-|AIza|gh[pousr]_|xai-|ya29\.|Bearer|https?:)/i.test(value),
   )
 type Snapshot = NonNullable<ReturnType<typeof vehicleSnapshot>>
 type Result = { vehicle: Snapshot } | { error: 'unsafe' | 'cancelled' | 'access' | 'missing' | 'rate' | 'unavailable' }

@@ -22,8 +22,8 @@ const charging = {
   unknown: '充電状況不明',
 }
 const date = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'short', timeStyle: 'medium' })
-function stamp(at: number) {
-  return date.format(at) + (Date.now() - at >= 300000 ? '（取得時点で5分以上前）' : '')
+function stamp(at: number, received: number) {
+  return date.format(at) + (received - at >= 300000 ? '（取得時点で5分以上前）' : '')
 }
 type Snapshot = NonNullable<ReturnType<typeof vehicleSnapshot>>
 export function TessiePage() {
@@ -64,7 +64,7 @@ function Vehicle({ settings, close }: { settings: Settings; close: () => void })
   const [error, say] = useState('')
   const [busy, wait] = useState(false)
   const [agreed, agree] = useState(false)
-  const [vehicle, show] = useState<Snapshot>()
+  const [vehicle, show] = useState<Snapshot & { received: number }>()
   const running = useRef(false)
   const token = useRef('')
   const vin = useRef('')
@@ -105,7 +105,7 @@ function Vehicle({ settings, close }: { settings: Settings; close: () => void })
       clear()
       agree(false)
       say(issues[result.error])
-    } else show(result.vehicle)
+    } else show({ ...result.vehicle, received: Date.now() })
     running.current = false
     wait(false)
   }
@@ -165,19 +165,19 @@ function Vehicle({ settings, close }: { settings: Settings; close: () => void })
               <ion-label class="ion-text-wrap">
                 残量 {vehicle.percent}% ・ {charging[vehicle.charging]}
                 <p>航続距離の目安 {vehicle.km} km</p>
-                <p>{stamp(vehicle.batteryAt)}</p>
+                <p>{stamp(vehicle.batteryAt, vehicle.received)}</p>
               </ion-label>
             </ion-item>
             <ion-item>
               <ion-label class="ion-text-wrap">
                 {vehicle.locked ? '施錠済み' : '解錠済み'}
-                <p>{stamp(vehicle.lockAt)}</p>
+                <p>{stamp(vehicle.lockAt, vehicle.received)}</p>
               </ion-label>
             </ion-item>
             <ion-item>
               <ion-label class="ion-text-wrap">
                 空調 {vehicle.climate === null ? '不明' : vehicle.climate ? 'オン' : 'オフ'}
-                <p>{vehicle.climateAt && stamp(vehicle.climateAt)}</p>
+                <p>{vehicle.climateAt && stamp(vehicle.climateAt, vehicle.received)}</p>
               </ion-label>
             </ion-item>
           </>
