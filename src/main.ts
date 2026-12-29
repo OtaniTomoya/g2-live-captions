@@ -27,7 +27,7 @@ import { TranslateController } from './translate/controller'
 import { mountApp, showStartup } from './ui/app'
 import { demoSettings, FakeController } from './ui/fake-controller'
 import { applyAppearance, confirmAction, ionicOverlays, setupIonic, slowWrite } from './ui/ionic'
-import { AppStore, deletionMessage, finishDeletion, ONEDRIVE_REMOVAL } from './ui/store'
+import { AppStore, deletionMessage, finishDeletion, ONEDRIVE_REMOVAL, TODOIST_REMOVAL } from './ui/store'
 
 const BRIDGE_WAIT_MS = 6000
 const NATIVE_WAIT_MS = 10000
@@ -169,6 +169,7 @@ async function waitForLens(root: HTMLElement, ready: Promise<void>) {
 async function retryDeletion(root: HTMLElement, kv: KeyValueStore, db: AppDB): Promise<void> {
   const prompt =
     'すべてのデータの削除が途中で止まりました。削除を再試行すると会話や設定が消えます。元には戻せません。カレンダーやGoogle ドライブ、Google Tasks を連携していた場合はGoogleアカウントで許可を取り消してください。' +
+    TODOIST_REMOVAL +
     ONEDRIVE_REMOVAL +
     '通知メールを予約していた場合は配信元を無効にし、再開前に専用キーを変更してください。'
   let message = prompt
@@ -263,7 +264,8 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         (await confirmAction({
           header: '設定を初期化しますか？',
           message:
-            'Google Tasks のリスト選択と対応付けを解除します。端末のタスクは残ります。先に場所の自動記録と要約の自動共有をオフにし、設定と保存したキー、カレンダーの連携情報を削除します。カレンダーやGoogle ドライブ、Google Tasks を連携していた場合はGoogleアカウントで許可を取り消してください。' +
+            'Google Tasks と Todoist の同期先と対応付けを解除します。端末のタスクは残ります。先に場所の自動記録と要約の自動共有をオフにし、設定と保存したキー、カレンダーの連携情報を削除します。カレンダーやGoogle ドライブ、Google Tasks を連携していた場合はGoogleアカウントで許可を取り消してください。' +
+            TODOIST_REMOVAL +
             ONEDRIVE_REMOVAL +
             '通知メールを予約していた場合は配信元を無効にし、再開前に専用キーを変更してください。会話と保存した場所は残ります。次の会話を始める前にプライベートモードの設定を確認してください。',
           confirm: '初期化する',

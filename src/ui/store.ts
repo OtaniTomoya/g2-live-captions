@@ -55,6 +55,7 @@ export interface AppData {
   readonly sessions: readonly SessionRow[] | null | undefined
 }
 
+export const TODOIST_REMOVAL = 'Todoistのタスクは残ります。連携していた場合はTodoistでトークンを失効させてください。'
 export const ONEDRIVE_REMOVAL = 'OneDriveを連携していた場合はMicrosoftアカウントでOneDriveの許可を取り消してください。'
 export const DELETE_FAILURE = {
   changed: '削除の状態が変わりました。再読み込みして最新の状態を確認してください。',
@@ -419,12 +420,21 @@ export class AppStore {
         if (id) await this.db.deletion.put({ scope: 'privacy', id })
         if (guard) await guard()
         if (todoistChanged && !active()) throw new ExpiredScreen()
-        await this.persistSettings(next, tasksChanged)
         if (todoistChanged && next.todoist) {
-          const saved = (await loadSettings(this.kv, { verifyOnly: true })).todoist
-          if (!saved || !sameTodoist(saved, next.todoist)) throw new ExpiredScreen()
-          await replaceTodoist(this.db, null, saved.generation, active)
-        }
+          try {
+            await this.persistSettings(next, tasksChanged)
+            const saved = (await loadSettings(this.kv, { verifyOnly: true })).todoist
+            if (!saved || !sameTodoist(saved, next.todoist)) throw new ExpiredScreen()
+            await replaceTodoist(this.db, null, saved.generation, active)
+          } catch (error) {
+            // The native bridge also compares its last verified document before writing.
+            if (guard) {
+              const saved = await loadSettings(this.kv, { verifyOnly: true })
+              if (sameTodoist(saved.todoist, next.todoist)) await saveSettings(this.kv, { ...saved, todoist: null })
+            }
+            throw error
+          }
+        } else await this.persistSettings(next, tasksChanged)
         if (tasksChanged && next.googleTasks) {
           const persisted = await loadSettings(this.kv, { verifyOnly: true })
           const saved = persisted.googleTasks
@@ -724,6 +734,19 @@ export class AppStore {
           saved?.origin === record.origin &&
           saved.apiKey === record.apiKey &&
           saved.generation === record.generation
+        )
+      },
+      updateTodoist: (expected: Settings, todoist: Settings['todoist'], owned: () => boolean) => {
+        const current = () => active() && owned() && this.data.settings === expected && !this.deletion
+        return edit(() =>
+          this.writeSettings(
+            (s) => ({ ...s, todoist }),
+            false,
+            async () => {
+              if (!current() || !(await this.vaultSettingsCurrent(expected)) || !current()) throw new ExpiredScreen()
+            },
+            current,
+          ),
         )
       },
       verifyTodoist: async (expected: Settings) => {
