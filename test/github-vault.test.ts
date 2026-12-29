@@ -388,3 +388,17 @@ it.each(['missing', 'repo', 'owner', 'branch', 'repoId', 'ownerId'] as const)(
     expect(request).not.toHaveBeenCalled()
   },
 )
+
+it.each([false, true])(
+  'blocks unstored CalDAV credentials pasted into a PAT before any request (encoded=%s)',
+  async (encoded) => {
+    const { inspectGithub } = await import('../src/github-vault')
+    const raw = 'g2cal_' + 'A'.repeat(43)
+    const mixed = ['github', 'pat', encoded ? btoa('g2:' + raw).replace(/=+$/, '') : raw].join('_')
+    const access = { token: mixed, settings, signal: controller.signal, active: () => true }
+    expect((await inspectGithub(access, account.login, repo.name)).ok).toBe(false)
+    expect(request).not.toHaveBeenCalled()
+    expect(await sendGithubNote({ actionsDisabledFor: destination, ...access, db, destination, note })).toBe('unsafe')
+    expect(request).not.toHaveBeenCalled()
+  },
+)

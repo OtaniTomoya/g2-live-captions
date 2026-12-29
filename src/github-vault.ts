@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { backupCredential } from './backup-credential'
-import { containsStoredKey, githubKeyConflict, type Settings } from './config'
+import { containsStoredKey, githubKeyConflict, hasDedicatedKey, type Settings } from './config'
 import type { AppDB } from './db'
 import {
   branch,
@@ -54,6 +54,7 @@ function client({ settings, token, active, signal }: Access, owner: string, name
     check()
     if (
       githubKeyConflict(token, settings) ||
+      hasDedicatedKey(token.slice('github_pat_'.length)) ||
       !login.safeParse(owner).success ||
       !repo.safeParse(name).success ||
       backupCredential(owner, settings) ||
