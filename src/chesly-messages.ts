@@ -70,7 +70,7 @@ export async function messagePage(input: unknown, selected: Chat, unsafe: Unsafe
     if (unsafe(m.text) || unsafe(m.sender.name) || unsafe(subject) || unsafe(m.id)) throw new Error('unsafe')
     const text = m.text.replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === '\n' || c === '\u200D' ? c : ' ')).trim()
     if (!text) return []
-    const excerpt = Array.from(text).slice(0, 2000).join('')
+    const excerpt = Array.from(text).slice(0, 2000).join('').trimEnd()
     return [
       {
         digest: () => crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([m.text, m.truncated]))),

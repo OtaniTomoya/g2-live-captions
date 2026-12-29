@@ -46,28 +46,34 @@ it('allows unrelated messages but fails on duplicates', () => {
 it('allows Basic plan in message prose', () => {
   expect(projectMessages([{ ...row, text: 'Basic plan' }], settings)).not.toBeNull()
 })
+const chat = {
+  id: 'chat_1',
+  type: 'dm' as const,
+  name: null,
+  account_id: 'acct_one',
+  network: 'email' as const,
+  is_archived: false,
+  is_message_request: false,
+  last_message_at: null,
+}
+const page = async (suffix: string, prefix = '朝'.repeat(2000)) =>
+  (
+    await messagePage(
+      {
+        messages: [{ ...row, chat_id: chat.id, deleted: false, sent_at: null, text: prefix + suffix }],
+        next_cursor: null,
+      },
+      chat,
+      () => false,
+    )
+  ).rows
+it.each([' ', '\n', '　'])('projects exactly the displayed excerpt at a whitespace boundary %#', async (whitespace) => {
+  const text = '😀'.repeat(1999)
+  const rows = await page(whitespace + '続き', text)
+  expect(rows[0]?.text).toBe(text)
+  expect(projectMessages(rows, settings)).toEqual([{ self: false, text, truncated: true, edited: true }])
+})
 it('detects edits beyond the local excerpt without projecting the hidden suffix', async () => {
-  const chat = {
-    id: 'chat_1',
-    type: 'dm' as const,
-    name: null,
-    account_id: 'acct_one',
-    network: 'email' as const,
-    is_archived: false,
-    is_message_request: false,
-    last_message_at: null,
-  }
-  const page = async (suffix: string) =>
-    (
-      await messagePage(
-        {
-          messages: [{ ...row, chat_id: chat.id, deleted: false, sent_at: null, text: '朝'.repeat(2000) + suffix }],
-          next_cursor: null,
-        },
-        chat,
-        () => false,
-      )
-    ).rows
   const before = await page('明日')
   expect(JSON.stringify(before)).not.toContain('明日')
   expect(unchangedMessages(before, await page('明日'))).toBe(true)
