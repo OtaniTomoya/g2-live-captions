@@ -301,3 +301,4 @@ module.
 - §§278–279 src/tessie-state.ts projects the Tessie response. src/tessie.ts reads one VIN for src/ui/tessie.tsx. See test/tessie-*.test.ts.
 - §280 src/tessie-command.ts limits phone-confirmed vehicle operations and verifies the current state before dispatch. See test/tessie-{command,control}.test.ts.
 - §§281–282 src/chesly.ts verifies identity and lists accounts for src/ui/chesly.tsx. See test/chesly-*.test.ts.
+- §283 src/chesly-inboxes.ts validates mode grants, src/ui/chesly-picker.tsx selects inboxes. See test/chesly-picker.test.ts and test/lifecycle-controller.test.ts.

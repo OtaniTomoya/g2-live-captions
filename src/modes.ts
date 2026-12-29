@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { inboxGrant } from './chesly-inboxes'
 
 /** Modes (SPEC §7). Own wording; nothing copied from IRIS. */
 
@@ -63,6 +64,7 @@ export const ModeSchema = z
       .strictObject({ mode: z.string().min(1).max(64), revision: z.uuidv4(), consent: z.uuidv4() })
       .optional()
       .catch(undefined),
+    inboxes: inboxGrant.optional().catch(undefined),
     cueAgent: route,
     actionAgent: route,
     namedLookup: z.boolean().optional().catch(false),
@@ -80,6 +82,7 @@ export const ModeSchema = z
   })
   .transform((m) => {
     const named = m.cueTypes.named ?? (m.builtin && ['conversation', 'lecture'].includes(m.id) && m.cueTypes.explain)
+    if (m.inboxes?.mode !== m.id || m.inboxes.name !== m.name) delete m.inboxes
     if (m.noSave || m.vaultAuto?.mode !== m.id) delete m.vaultAuto
     if (m.noSave || m.hindsight?.mode !== m.id) delete m.hindsight
     return { ...m, cueTypes: { ...m.cueTypes, named }, ...(!named && m.namedLookup ? { namedLookup: false } : {}) }

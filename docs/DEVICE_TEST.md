@@ -1443,3 +1443,8 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 - 合成データのテスト用アカウントで読み取り専用とフルアクセスの表示、受信箱名と接続状態、再確認時に一覧が変わった場合の保存拒否を確認。接続確認は本人情報・アカウント一覧の GET のみ。本文取得、既読化、送信は行わない。
 - 画面離脱、5分経過、バックグラウンド、設定変更で入力と一覧が消えること。接続後に再起動してキーが表示されず、再確認できること。オフラインで解除し、再起動しても解除が維持されること。実キーや受信箱情報を証跡に残さない。
+
+### §283 Mode inbox selection
+
+- Connect two synthetic inboxes. Save one for a mode, verify the second remains unchecked, long IDs wrap, unavailable accounts cannot be selected and only identity/account GETs occur. Cover or background during confirmation. Returning must hide names and cancel the edit.
+- Change the selection during a conversation, terminate the app and restore the interrupted conversation. Verify no new grant is inherited. Check copy, rename, credential replacement and portable restore require fresh consent. In private mode without connectivity, revoke the selection and verify it stays cleared after reopening.

@@ -15811,3 +15811,30 @@ it('notifies dashboard observers when the idle host resumes', () => {
   expect(env.c.playbackSignal.aborted).toBe(false)
   expect(resumed).toHaveBeenCalledWith(env.c.playbackSignal)
 })
+it.each(['same', 'new', 'changed', 'removed'] as const)(
+  'restores only the original Chesly selection (%s)',
+  async (change) => {
+    const mode = BUILTIN_MODES[0]!
+    const inboxes = {
+      mode: mode.id,
+      name: mode.name,
+      revision: crypto.randomUUID(),
+      consent: crypto.randomUUID(),
+      accounts: [{ id: 'acct_demo', network: 'email' }],
+    }
+    const a = setup({ modes: [change === 'new' ? mode : { ...mode, inboxes }] })
+    await startPhone(a, mode.id)
+    const id = a.live()!.id
+    await done(a.c.dispose())
+    const row = await a.db.sessions.get(id)
+    expect(JSON.stringify(row)).not.toContain('acct_demo')
+    const current =
+      change === 'removed'
+        ? mode
+        : { ...mode, inboxes: change === 'changed' ? { ...inboxes, consent: crypto.randomUUID() } : inboxes }
+    const b = setup({ db: a.db, modes: [current] })
+    await done(b.c.init())
+    expect(b.live()?.id).toBe(id)
+    expect(b.live()?.mode.inboxes).toEqual(change === 'same' ? inboxes : undefined)
+  },
+)

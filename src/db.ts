@@ -76,6 +76,7 @@ export interface SessionRow {
   /** §79 uses import time for ordering and retention. */
   readonly imported?: 'text'
   readonly referencesAllowed?: boolean | undefined
+  readonly inboxConsent?: string | undefined
   readonly speakerRecapPending?: true | undefined
   readonly speakersReviewed?: boolean | undefined
   readonly hideAutoTitle?: boolean

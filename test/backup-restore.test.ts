@@ -35,6 +35,7 @@ it('preserves edits and titles without restarting an unfinished request', async 
     },
     title: '手動',
     referencesAllowed: true,
+    inboxConsent: crypto.randomUUID(),
   })
   await db.segments.add({ sessionId: id, id: 12, at: 4, text: '元の文', editedText: '訂正版', speaker: 'other' })
   const { bytes } = await run()
@@ -50,6 +51,7 @@ it('preserves edits and titles without restarting an unfinished request', async 
   expect(saved.post?.id).not.toBe(jobId)
   expect(saved.post?.destination).toBeUndefined()
   expect(saved.referencesAllowed).toBeFalsy()
+  expect(saved.inboxConsent).toBeUndefined()
   expect(rows.segments).toMatchObject([{ sessionId: id, id: 12, editedText: '訂正版' }])
 })
 it('regenerates link identities together across conversations', async () => {
