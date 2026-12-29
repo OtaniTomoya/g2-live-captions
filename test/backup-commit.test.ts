@@ -251,3 +251,34 @@ it('does not waive the empty target requirement for GitHub delivery grants', asy
   expect(await target.githubGrants.toArray()).toEqual([grant])
   expect(await target.sessions.count()).toBe(0)
 })
+
+it.each(['wipe', 'disconnect', 'connected'] as const)(
+  'preserves the local WebDAV connection guard after %s on restore',
+  async (kind) => {
+    const revision = kind === 'connected' ? crypto.randomUUID() : null
+    if (kind === 'wipe') await deleteAllData(target)
+    else await target.davEpoch.put({ id: 'current', revision })
+    await db.davEpoch.put({ id: 'current', revision: crypto.randomUUID() })
+    await restore()
+    expect(await target.davEpoch.toArray()).toEqual([{ id: 'current', revision }])
+    expect(await target.davGrants.count()).toBe(0)
+    expect(await target.segments.get(123)).toMatchObject({ sessionId: id, text: '例' })
+  },
+)
+it('does not waive the empty target requirement for WebDAV delivery grants', async () => {
+  const connection = crypto.randomUUID()
+  await target.davEpoch.put({ id: 'current', revision: connection })
+  const grant = {
+    connection,
+    mode: 'conversation',
+    local: crypto.randomUUID(),
+    revision: crypto.randomUUID(),
+    consent: crypto.randomUUID(),
+    grantedAt: 42,
+    target: 'a'.repeat(44),
+  }
+  await target.davGrants.add(grant)
+  await expect(restore()).rejects.toMatchObject({ reason: 'unavailable' })
+  expect(await target.davGrants.toArray()).toEqual([grant])
+  expect(await target.sessions.count()).toBe(0)
+})

@@ -208,6 +208,7 @@ export interface LifecycleDeps {
   readonly pageWaitMs?: number
   readonly timeZone?: string
   /** After a finalization reached Dexie (session list refresh for glasses / system exits). */
+  readonly verifyWebdav?: (settings: Settings) => Promise<boolean>
   readonly verifyGithub?: (settings: Settings) => Promise<boolean>
   readonly verifyHindsight?: (settings: Settings) => Promise<boolean>
   readonly onFinalized?: () => void
@@ -299,13 +300,15 @@ function startUse(mode: Mode, ai: ConversationAI) {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 import { deliverFolder, type FolderGrant } from '../folder-grants'
-import { captureGithub, type GithubGrant } from '../github-grants'
+import { captureDav, captureGithub, type GithubGrant } from '../github-grants'
 import { deliverGithub } from '../github-submit'
 import { autoGrant, sendOnEnd } from '../hindsight-auto'
 import { saveEndedVault, vaultGrant } from '../vault'
+import { deliverDav } from '../webdav-submit'
 
 interface Run {
   noteGrant?: NonNullable<Mode['vaultAuto']>
+  davGrant?: Promise<GithubGrant | null | undefined>
   githubGrant?: Promise<GithubGrant | null | undefined>
   folderGrant?: Promise<FolderGrant | null | undefined>
   exportGrant?: NonNullable<Mode['hindsight']>
@@ -2024,6 +2027,10 @@ export class LifecycleController implements AppController {
     const consentAtStart = this.d.postprocess?.memoryDestination?.()
     const initialNote = vaultGrant(selectedAtStart, routesAtStart)
     const started = Date.now()
+    const initialDav =
+      initialNote && selectedAtStart && routesAtStart.webdav && !presentation
+        ? captureDav(this.d.db, selectedAtStart, routesAtStart, started).catch(() => null)
+        : undefined
     const initialGithub =
       initialNote && selectedAtStart && routesAtStart.github && !presentation
         ? captureGithub(this.d.db, selectedAtStart, routesAtStart, started).catch(() => null)
@@ -2107,6 +2114,7 @@ export class LifecycleController implements AppController {
       run.exportGrant = initialGrant
     if (run.persisted && !presentation && initialNote && vaultGrant(mode, settings)?.consent === initialNote.consent)
       run.noteGrant = initialNote
+    if (run.noteGrant && initialDav) run.davGrant = initialDav
     if (run.noteGrant && initialGithub) run.githubGrant = initialGithub
     if (run.noteGrant && initialFolder) run.folderGrant = initialFolder
     if (presentation) run.presentation = presentation
@@ -2580,8 +2588,8 @@ export class LifecycleController implements AppController {
             settings,
           )?.consent === grant.consent
         const owner = { settings, active }
-        void Promise.all([run.folderGrant, run.githubGrant])
-          .then(([folder, github]) =>
+        void Promise.all([run.folderGrant, run.githubGrant, run.davGrant])
+          .then(([folder, github, dav]) =>
             saveEndedVault(
               this.d.db,
               run.id,
@@ -2599,6 +2607,17 @@ export class LifecycleController implements AppController {
                       exportLifetime ?? AbortSignal.abort(),
                     )
                 : github,
+              dav
+                ? (note) =>
+                    deliverDav(
+                      this.d.db,
+                      run.id,
+                      dav,
+                      note,
+                      { ...owner, verify: async () => !!(await this.d.verifyWebdav?.(settings)) },
+                      exportLifetime ?? AbortSignal.abort(),
+                    )
+                : dav,
             ),
           )
           .finally(() => {

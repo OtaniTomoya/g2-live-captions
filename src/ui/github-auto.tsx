@@ -1,6 +1,14 @@
 import { useRef, useState } from 'preact/hooks'
 import { containsCredential, type Settings } from '../config'
-import { authorizeGithub, type GithubGrant, revokeGithub, validGrant } from '../github-grants'
+import {
+  authorizeDav,
+  authorizeGithub,
+  type GithubGrant,
+  revokeDav,
+  revokeGithub,
+  validDav,
+  validGrant,
+} from '../github-grants'
 import { ambiguousFolderMode, type Mode } from '../modes'
 import { vaultGrant } from '../vault'
 import { evChecked, Hint } from './common'
@@ -10,27 +18,40 @@ import { useRecords } from './people'
 import { useExport } from './use-export'
 
 type Selection = { mode: Mode; previous: GithubGrant | undefined; settings: Settings }
-export function GithubAuto({ settings }: { settings: Settings }) {
+export function GithubAuto({ settings, dav = false }: { settings: Settings; dav?: boolean }) {
   const { store } = useEnv()
   const { modes } = useData()
   const [selected, select] = useState<Selection>()
   const [message, say] = useState('')
-  const { value, notice } = useRecords(() => store.db.githubGrants.toArray(), undefined, true)
+  const service = dav ? 'WebDAV' : 'GitHub'
+  const { value, notice } = useRecords(
+    async () => ({
+      grants: await (dav ? store.db.davGrants : store.db.githubGrants).toArray(),
+      epoch: dav ? await store.db.davEpoch.get('current') : undefined,
+    }),
+    undefined,
+    true,
+  )
   const eligible = modes.filter((m) => vaultGrant(m, settings))
-  if (!settings.github || settings.privateMode) return null
-  const target = settings.github.destination
-  const unsafe = [target.owner, target.repo, target.branch].some((s) => containsCredential(s, settings))
+  if (settings.privateMode || !(dav ? settings.webdav : settings.github)) return null
+  if (dav && value?.epoch && value.epoch.revision !== settings.webdav?.revision)
+    return <Hint>WebDAVの自動送信を停止しています。保存先と権限を確認し、接続を解除してから接続し直してください。</Hint>
+  const target = settings.github?.destination
+  const unsafe = dav
+    ? !settings.webdav || containsCredential(settings.webdav.origin, settings)
+    : !target || [target.owner, target.repo, target.branch].some((s) => containsCredential(s, settings))
   return (
     <>
       <Hint>
-        GitHubへの自動送信はモードごとに許可します。端末の保管庫への自動保存を先に有効にしてください。モードの再保存や接続の解除で許可は失効します。
+        {service}
+        への自動送信はモードごとに許可します。端末の保管庫への自動保存を先に有効にしてください。モードの再保存や接続の解除で許可は失効します。
       </Hint>
       {notice}
       {message && <Hint>{message}</Hint>}
       {value &&
         eligible.map((mode) => {
-          const previous = value.find((g) => g.mode === mode.id)
-          const enabled = validGrant(previous, mode, settings)
+          const previous = value.grants.find((g) => g.mode === mode.id)
+          const enabled = (dav ? validDav : validGrant)(previous, mode, settings)
           const visible = visibleFolderName(mode.name, settings) && !ambiguousFolderMode(mode, modes)
           const choosing =
             selected?.settings === settings &&
@@ -49,6 +70,7 @@ export function GithubAuto({ settings }: { settings: Settings }) {
               {choosing && (enabled || (visible && !unsafe)) ? (
                 <Confirm
                   selection={selected}
+                  dav={dav}
                   enabled={enabled}
                   close={(result) => {
                     select(undefined)
@@ -64,7 +86,7 @@ export function GithubAuto({ settings }: { settings: Settings }) {
                       select({ mode, settings, previous })
                     }}
                   >
-                    {enabled ? 'GitHub自動送信の解除へ' : 'GitHub自動送信の確認へ'}
+                    {enabled ? service + '自動送信の解除へ' : service + '自動送信の確認へ'}
                   </ion-button>
                 )
               )}
@@ -76,10 +98,12 @@ export function GithubAuto({ settings }: { settings: Settings }) {
 }
 function Confirm({
   selection,
+  dav,
   enabled,
   close,
 }: {
   selection: Selection
+  dav: boolean
   enabled: boolean
   close: (s: string) => void
 }) {
@@ -94,26 +118,32 @@ function Confirm({
   const [busy, set] = useState(false)
   const [checked, check] = useState(false)
   const target = settings.github?.destination
-  if (!target) return null
+  const service = dav ? 'WebDAV' : 'GitHub'
   async function submit() {
     if (!active() || running.current || (!enabled && !checked)) return
     running.current = true
     set(true)
     try {
-      if (enabled && previous) await revokeGithub(store.db, previous)
-      else if (await store.verifyGithub(settings))
-        await authorizeGithub(store.db, mode, previous?.consent, { settings, active })
+      if (enabled && previous) await (dav ? revokeDav : revokeGithub)(store.db, previous)
+      else if (await (dav ? store.verifyWebdav(settings) : store.verifyGithub(settings)))
+        await (dav ? authorizeDav : authorizeGithub)(store.db, mode, previous?.consent, { settings, active })
       else throw Error()
       if (active()) close(enabled ? '自動送信を解除しました。' : '次の会話から自動送信を許可しました。')
     } catch {
-      if (active()) close('許可を更新できませんでした。モードを確認し、必要ならGitHubを接続し直してください。')
+      if (active()) close(service + 'の許可を更新できませんでした。モードを確認し、必要なら接続し直してください。')
     }
   }
   return (
     <div ref={anchor}>
       <Hint>
         <bdi style={{ overflowWrap: 'anywhere' }}>
-          {target.owner}/{target.repo}（ID {target.repoId}）　{target.branch}
+          {dav
+            ? settings.webdav?.origin + '/vault/　ユーザー名 g2'
+            : target && (
+                <>
+                  {target.owner}/{target.repo}（ID {target.repoId}）　{target.branch}
+                </>
+              )}
         </bdi>
       </Hint>
       {enabled ? (
@@ -123,23 +153,35 @@ function Confirm({
           <Hint>
             次の会話から通常終了時に、このモードで新しく自動保存したマイクノートの全文を毎回、確認なしで平文で送ります。削除後も履歴が残り、共有・公開すると他の人に読まれるおそれがあります。
           </Hint>
-          <Hint>Actionsや外部連携の変更をアプリでは確認できません。設定を変える前に自動送信を解除してください。</Hint>
+          <Hint>
+            複数の保存先を許可すると、それぞれに全文を送ります。画面を離れたり許可を解除したりしても送信開始後の書き込みは取り消せません。
+          </Hint>
+          {dav ? (
+            <Hint>
+              上書き防止の試験は接続時のみです。共有状態は検知できません。サーバー設定の変更前に自動送信を解除してください。
+            </Hint>
+          ) : (
+            <Hint>Actionsや外部連携の変更をアプリでは確認できません。設定を変える前に自動送信を解除してください。</Hint>
+          )}
           <ion-item>
             <ion-checkbox
-              data-github="automatic"
+              data-github={dav ? undefined : 'automatic'}
+              data-dav={dav ? 'automatic' : undefined}
               disabled={busy}
               checked={checked}
               onionChange={(e: Event) => check(evChecked(e))}
             >
               <span style={{ display: 'block', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-                本人専用の非公開先で、共有、招待、Webhook、デプロイキー、その他の外部連携がなく、Actionsが無効なことを確認し、この状態を維持します
+                {dav
+                  ? '本人専用の非公開先で、共有や外部連携がない状態を維持し、設定変更前に許可を解除します'
+                  : '本人専用の非公開先で、共有、招待、Webhook、デプロイキー、その他の外部連携がなく、Actionsが無効なことを確認し、この状態を維持します'}
               </span>
             </ion-checkbox>
           </ion-item>
         </>
       )}
       <ion-button disabled={busy || (!enabled && !checked)} onClick={() => void submit()}>
-        {enabled ? 'GitHub自動送信を解除' : 'GitHub自動送信を許可'}
+        {enabled ? service + '自動送信を解除' : service + '自動送信を許可'}
       </ion-button>
       <ion-button disabled={busy} fill="clear" onClick={lock}>
         キャンセル

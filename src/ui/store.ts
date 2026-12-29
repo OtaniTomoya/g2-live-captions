@@ -320,6 +320,11 @@ export class AppStore {
             if ((await this.db.memoryGrants.get('agent'))?.generation === this.data.settings.memoryConsent)
               await this.db.memoryGrants.clear()
           })
+        if (next.webdav?.revision !== this.data.settings.webdav?.revision)
+          await this.db.transaction('rw', this.db.davEpoch, this.db.davGrants, async () => {
+            await this.db.davEpoch.put({ id: 'current', revision: next.webdav?.revision ?? null })
+            await this.db.davGrants.clear()
+          })
         const previous = this.data.settings.github
         if (next.github?.revision !== previous?.revision)
           await this.db.transaction('rw', this.db.githubEpoch, this.db.githubGrants, async () => {
@@ -392,11 +397,7 @@ export class AppStore {
   private async changeModes(write: () => Promise<void>): Promise<void> {
     const modes = await this.db.transaction(
       'rw',
-      this.db.modes,
-      this.db.modeFiles,
-      this.db.voices,
-      this.db.githubGrants,
-      this.db.folderGrants,
+      [this.db.modes, this.db.modeFiles, this.db.voices, this.db.githubGrants, this.db.davGrants, this.db.folderGrants],
       async () => {
         await write()
         return loadModes(this.db)

@@ -263,3 +263,40 @@ it('restores the conversation without reviving GitHub or local automatic permiss
     await target.delete()
   }
 })
+
+import { authorizeDav, captureDav, revokeDav, stillDav } from '../src/github-grants'
+
+it.each(['save', 'delete', 'wipe', 'duplicate', 'github', 'dav', 'changedHost'] as const)(
+  'isolates WebDAV and GitHub grants on %s',
+  async (kind) => {
+    db = new AppDB(crypto.randomUUID())
+    const base = BUILTIN_MODES[0]!
+    await saveMode(db, { ...base, noSave: false, vaultAuto: { mode: base.id, consent: crypto.randomUUID() } })
+    const mode = (await db.modes.get(base.id))!
+    const webdav = { revision: github.revision, origin: 'https://dav.example.org', apiKey: 'g2dav_' + 'x'.repeat(43) }
+    const both = { ...owner, settings: { ...settings, webdav } }
+    await authorizeDav(db, mode, undefined, both)
+    expect(await db.githubGrants.count()).toBe(0)
+    await authorizeGithub(db, mode, undefined, both)
+    const grant = (await captureDav(db, mode, both.settings, Date.now() + 1000))!
+    const other = (await db.githubGrants.get(mode.id))!
+    expect(grant.target).not.toBe(other.target)
+    expect(JSON.stringify(grant)).not.toContain(webdav.apiKey)
+    expect(await stillDav(db, grant, both)).toBe(true)
+    if (kind === 'save') await saveMode(db, mode)
+    if (kind === 'delete') await deleteMode(db, mode.id)
+    if (kind === 'wipe') await deleteAllData(db)
+    if (kind === 'duplicate') {
+      await saveMode(db, { ...mode, id: 'another', name: ' ' + mode.name + ' ' })
+      await deleteMode(db, 'another')
+    }
+    if (kind === 'github') await revokeGithub(db, other)
+    if (kind === 'dav') await revokeDav(db, grant)
+    const current =
+      kind === 'changedHost'
+        ? { ...both, settings: { ...both.settings, webdav: { ...webdav, origin: 'https://different.example.org' } } }
+        : both
+    expect(await stillDav(db, grant, current)).toBe(kind === 'github')
+    expect(await stillAuthorized(db, other, current)).toBe(kind === 'dav' || kind === 'changedHost')
+  },
+)

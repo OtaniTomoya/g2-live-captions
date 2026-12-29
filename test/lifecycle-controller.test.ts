@@ -15347,7 +15347,8 @@ it.each(['normal', 'folderFailure', 'revoked', 'late', 'replaced', 'background',
       actionsDisabledFor: destination,
     }
     const settings = configured({ github, mic: 'phone', lensHintSeen: true })
-    const env = setup({ settings, modes: [mode], deps: { verifyGithub: async () => true } })
+    const onFinalized = vi.fn()
+    const env = setup({ settings, modes: [mode], deps: { onFinalized, verifyGithub: async () => true } })
     const owner = { settings, active: () => true }
     await env.db.modes.put(mode)
     if (kind !== 'late') await authorizeGithub(env.db, mode, undefined, owner)
@@ -15404,13 +15405,14 @@ it.each(['normal', 'folderFailure', 'revoked', 'late', 'replaced', 'background',
       if (kind === 'late') await authorizeGithub(env.db, mode, undefined, owner)
       if (kind === 'replaced') env.setSettings({ ...settings, github: { ...github, revision: crypto.randomUUID() } })
       if (kind === 'incomplete') Object.assign(env.stt(), { finish: async () => ({ lines: [], incomplete: true }) })
+      onFinalized.mockClear()
       const ending = env.c.end()
       if (kind === 'background') {
         env.c.suspendProcessing('page')
         env.c.resumeProcessing()
       }
       await finish(ending)
-      await settle(300)
+      await waitForVaultDelivery(onFinalized)
       const saved = await env.db.sessions.get(id)
       if (kind === 'folderFailure') expect(saved?.folderOutcome).toBe('unconfirmed')
       expect(saved?.githubOutcome).toBe(
@@ -15431,3 +15433,179 @@ it.each(['normal', 'folderFailure', 'revoked', 'late', 'replaced', 'background',
     }
   },
 )
+
+// End notifies after saving the session and again after all vault destinations settle.
+// A fixed number of event-loop turns can expire while Web Crypto is still running.
+async function waitForVaultDelivery(onFinalized: ReturnType<typeof vi.fn>) {
+  await vi.waitFor(() => expect(onFinalized).toHaveBeenCalledTimes(2), { interval: 10 })
+}
+
+import { authorizeDav } from '../src/github-grants'
+import { WEBDAV_ORIGINS } from '../src/providers'
+
+it.each([
+  'normal',
+  'access',
+  'conflict',
+  'offline',
+  'uncertain',
+  'revoked',
+  'stale',
+  'late',
+  'edited',
+  'background',
+  'deleted',
+  'reconnect',
+  'revokeFailed',
+  'dual',
+  'gap',
+  'gapDuringHead',
+  'late403',
+  'putLate412',
+  'disconnectDuringHead',
+  'regrantDuringHead',
+  'staleEpoch',
+  'putConflict',
+  'putFull',
+  'putError',
+] as const)('§228 WebDAV automatic delivery %s', async (kind) => {
+  const hosts = WEBDAV_ORIGINS as Set<string>
+  const origin = 'https://vault.example.org'
+  hosts.add(origin)
+  vi.stubGlobal('origin', 'https://app.example.org')
+  try {
+    const original = BUILTIN_MODES.find((m) => m.id === 'conversation')!
+    const mode = {
+      ...original,
+      vaultAuto: { mode: original.id, revision: crypto.randomUUID(), consent: crypto.randomUUID() },
+    }
+    const webdav = { origin, revision: crypto.randomUUID(), apiKey: 'g2dav_' + 'x'.repeat(43) }
+    const destination = { owner: 'sample', repo: 'notes', ownerId: 1, repoId: 2, branch: 'main' }
+    const github = {
+      revision: crypto.randomUUID(),
+      apiKey: ['github', 'pat', 'fixture'.repeat(8)].join('_'),
+      destination,
+      actionsDisabledFor: destination,
+    }
+    const settings = configured({ webdav, github, mic: 'phone', lensHintSeen: true })
+    const onFinalized = vi.fn()
+    const env = setup({
+      settings,
+      modes: [mode],
+      deps: { onFinalized, verifyWebdav: async () => kind !== 'stale', verifyGithub: async () => true },
+    })
+    const owner = { settings, active: () => true }
+    await env.db.modes.put(mode)
+    if (kind !== 'late') await authorizeDav(env.db, mode, undefined, owner)
+    if (kind === 'dual') await authorizeGithub(env.db, mode, undefined, owner)
+    await advance(10)
+    let body: BodyInit | undefined | null
+    let id = ''
+    const network = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.startsWith('https://api.github.com/')) return new Response(null, { status: 403 })
+      if (kind === 'offline') throw Error()
+      if (kind === 'access' || kind === 'revokeFailed') return new Response(null, { status: 403 })
+      if (kind === 'conflict') return new Response(null, { status: 200 })
+      if (init.method === 'HEAD') {
+        if (kind === 'disconnectDuringHead' || kind === 'staleEpoch') {
+          await env.db.davEpoch.put({ id: 'current', revision: null })
+          if (kind === 'disconnectDuringHead') await env.db.davGrants.clear()
+        }
+        if (kind === 'regrantDuringHead') {
+          await env.db.davGrants.clear()
+          await authorizeDav(env.db, mode, undefined, owner)
+        }
+        if (kind === 'gapDuringHead') await env.db.sessions.update(id, { gaps: [{ from: 1, to: 2 }] })
+        if (kind === 'late403') {
+          env.setSettings({ ...env.settings(), lensOff: true })
+          return new Response(null, { status: 403 })
+        }
+        if (kind === 'edited') await env.db.sessions.update(id, { transcriptRevision: 2 })
+        if (kind === 'deleted') await env.db.vault.clear()
+        if (kind === 'reconnect') {
+          await env.db.davEpoch.put({ id: 'current', revision: crypto.randomUUID() })
+          return new Response(null, { status: 403 })
+        }
+        return new Response(null, { status: 404 })
+      }
+      if (init.method === 'PUT') {
+        if (kind === 'putLate412') {
+          env.setSettings({ ...env.settings(), lensOff: true })
+          return new Response(null, { status: 412 })
+        }
+        if (kind === 'putConflict') return new Response(null, { status: 412 })
+        if (kind === 'putFull') return new Response(null, { status: 507 })
+        if (kind === 'putError') return new Response(null, { status: 503 })
+        body = init.body
+        if (kind === 'uncertain') throw Error()
+        return new Response(null, { status: 201 })
+      }
+      return new Response(body)
+    })
+    vi.stubGlobal('fetch', network)
+    await startPhone(env)
+    id = env.live()!.id
+    await say(env, '架空の発話')
+    if (kind === 'gap') {
+      env.fb.audioFrame()
+      await advance(20000)
+      env.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+      await settle()
+      await advance(CHECKPOINT_MS)
+      expect((await env.db.sessions.get(id))?.gaps).toHaveLength(1)
+    }
+    const order: string[] = []
+    if (kind === 'access') {
+      env.db.vault.hook('updating', (changes) => {
+        if (JSON.stringify(changes).includes('access')) order.push('receipt')
+      })
+      env.db.davEpoch.hook('creating', () => {
+        order.push('pause')
+      })
+    }
+    if (kind === 'revoked') await env.db.davGrants.delete(mode.id)
+    if (kind === 'late') await authorizeDav(env.db, mode, undefined, owner)
+    if (kind === 'revokeFailed') vi.spyOn(env.db.davGrants, 'clear').mockRejectedValueOnce(Error())
+    onFinalized.mockClear()
+    const ending = env.c.end()
+    if (kind === 'background') {
+      env.c.suspendProcessing('page')
+      env.c.resumeProcessing()
+    }
+    await finish(ending)
+    await waitForVaultDelivery(onFinalized)
+    const saved = await env.db.sessions.get(id)
+    const success = kind === 'normal' || kind === 'dual'
+    const paused =
+      kind === 'putLate412' || kind === 'late403' || kind === 'putConflict' || kind === 'access' || kind === 'conflict'
+    expect(saved?.davOutcome).toBe(
+      success
+        ? 'verified'
+        : paused
+          ? 'paused'
+          : kind === 'revokeFailed'
+            ? 'pauseFailed'
+            : kind === 'putFull' || kind === 'offline'
+              ? 'failed'
+              : kind === 'putError' || kind === 'uncertain' || kind === 'deleted'
+                ? 'unconfirmed'
+                : kind === 'late'
+                  ? undefined
+                  : 'skipped',
+    )
+    if (kind === 'dual') expect(saved?.githubOutcome).toBe('access')
+    if (kind === 'access') expect(order).toEqual(['pause', 'receipt'])
+    if (paused) {
+      expect(await env.db.davGrants.count()).toBe(0)
+      await expect(authorizeDav(env.db, mode, undefined, owner)).rejects.toThrow()
+    }
+    if (kind === 'reconnect') expect((await env.db.davEpoch.get('current'))?.revision).toBeTruthy()
+    if (kind !== 'background') expect(await env.db.vault.count()).toBe(kind === 'deleted' ? 0 : 1)
+    expect(network.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(
+      success || kind.startsWith('put') || kind === 'uncertain' ? 1 : 0,
+    )
+  } finally {
+    hosts.clear()
+    vi.unstubAllGlobals()
+  }
+})
