@@ -130,6 +130,7 @@ it('keeps server details out of exported settings and detects stored credentials
 })
 it.each([
   [device, device],
+  [device, { ...device, entity: 'light.back', label: '机の\u200b照明' }],
   [device, { ...device, entity: 'light.other' }],
   [{ ...device, label: '\u200b' }],
   [{ ...device, label: '\u202e照明' }],

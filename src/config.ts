@@ -391,12 +391,7 @@ const homeLabel = z
   .string()
   .min(1)
   .max(32)
-  .refine(
-    (v) =>
-      v === v.trim() &&
-      !!v.replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '') &&
-      !/[\p{Cc}\p{Bidi_Control}]/u.test(v),
-  )
+  .refine((v) => v === v.trim() && !/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u.test(v))
 export const homeDevice = z.strictObject({ entity: homeEntity, label: homeLabel, enabled: z.boolean() })
 export const homeRecord = davRecord.extend({
   apiKey: homeToken,
@@ -1013,7 +1008,7 @@ export function canAddRecord(s: Settings, kind: ProviderKind): boolean {
  * Refuses (throws, store untouched) when parsing would lose or alter any provider record,
  * so a bad in-memory state can never overwrite saved credentials with fallbacks.
  */
-export async function saveSettings(store: KeyValueStore, s: Settings): Promise<void> {
+export async function saveSettings(store: KeyValueStore, s: Settings, active?: () => boolean): Promise<void> {
   if (!searchSchema.safeParse(s.search).success) throw new Error('ウェブ検索の設定を確認してください。')
   if (!bookmarkSettings.safeParse(s.bookmarks).success || conflictingBookmarkKey(s))
     throw Error('ブックマークの設定を確認してください。')
@@ -1065,7 +1060,10 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
     throw new Error('settings rejected: provider records invalid')
   // Leave the default order open to tools introduced in a future release.
   const hub = same(parsed.hub.tools, defaultHubTools) ? { ...parsed.hub, tools: undefined } : parsed.hub
-  const ok = await store.set(SETTINGS_STORAGE_KEY, JSON.stringify({ ...parsed, hub }))
+  const text = JSON.stringify({ ...parsed, hub })
+  const ok = active
+    ? active() && (await store.set(SETTINGS_STORAGE_KEY, text, { stillPending: async () => active() }))
+    : await store.set(SETTINGS_STORAGE_KEY, text)
   if (!ok) throw new Error('設定を保存できませんでした。アプリを開き直してください。')
 }
 

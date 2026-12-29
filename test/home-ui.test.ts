@@ -96,3 +96,34 @@ it('shows only the checked state until the page is hidden', async () => {
   await vi.waitFor(() => expect(top().textContent).not.toContain('取得時の状態'))
   expect(request).toHaveBeenCalledTimes(2)
 })
+it.each(['final-read', 'bridge'] as const)('cancels enabling during %s', async (point) => {
+  const h = await setup()
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ entity_id: 'light.desk', state: 'off', attributes: {} })),
+  )
+  await click(byText('接続を確認して登録'))
+  await vi.waitFor(() => expect(h.store.get().settings.home).toBeTruthy())
+  await click(byText('この機器を許可'))
+  const { get, set } = h.kv
+  let reads = 0
+  let interrupted = false
+  function hide() {
+    interrupted = true
+    window.dispatchEvent(new Event('pagehide'))
+  }
+  h.kv.get = async (key) => {
+    const value = await get(key)
+    if (point === 'final-read' && ++reads === 3) hide()
+    return value
+  }
+  h.kv.set = async (key, value, options) => {
+    if (!interrupted && point === 'bridge') hide()
+    if (options?.stillPending && !(await options.stillPending())) return false
+    return set(key, value)
+  }
+  await click(byText('利用を許可する'))
+  await vi.waitFor(() => expect(interrupted).toBe(true))
+  await h.store.update((s) => s)
+  expect((await loadSettings(h.kv)).home?.devices[0]?.enabled).toBe(false)
+})
