@@ -438,13 +438,15 @@ export class AppStore {
           if (!sameTasksGrant(saved, previousTasks) || !samePersonal(persisted, baseline)) throw new ExpiredScreen()
           if (revision !== null || previousTasks) await replaceGoogleTaskAccount(this.db, revision, null, () => true)
         }
-        if (next.privateMode && !this.data.settings.privateMode) await this.kv.dashboard?.clear()
         const optOut = this.data.settings.privateMode && !next.privateMode
         const id = optOut ? newResetId() : null
         if (id) await this.db.deletion.put({ scope: 'privacy', id })
         if (guard) await guard()
         if (changed && !active()) throw new ExpiredScreen()
-        if (changed && next[service]) {
+        const persist = () => this.persistSettings(next, tasksChanged || changed)
+        if (next.privateMode && !this.data.settings.privateMode && this.kv.dashboard) {
+          await this.kv.dashboard.clear(undefined, persist)
+        } else if (changed && next[service]) {
           try {
             await this.persistSettings(next, tasksChanged || changed)
             const saved = await loadSettings(this.kv, { verifyOnly: true })

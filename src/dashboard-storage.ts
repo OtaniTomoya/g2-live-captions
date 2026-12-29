@@ -4,6 +4,11 @@ import { briefKey, versionKey } from './dashboard-package'
 export type DashboardStorage = ReturnType<typeof dashboardStorage>
 export const dashboardWarning =
   'ダッシュボードの保存内容を消去できません。Evenアプリでカードを外し、接続を確認して再試行してください。'
+export class DashboardCleanupError extends Error {
+  constructor() {
+    super(dashboardWarning)
+  }
+}
 export const dirtyKey = 'g2DashboardPending'
 export function dashboardStorage(
   brief: KeyValueStore,
@@ -42,10 +47,15 @@ export function dashboardStorage(
       await erase()
   }
   return {
-    clear: (pending?: () => Promise<boolean>) =>
+    clear: (pending?: () => Promise<boolean>, afterClear?: () => Promise<void>) =>
       cleanup(async () => {
         if (pending && !(await pending())) throw Error()
-        await erase()
+        try {
+          await erase()
+        } catch {
+          throw new DashboardCleanupError()
+        }
+        await afterClear?.()
       }),
     recover: () => cleanup(recover),
     publish: async (snapshot: () => Promise<string>) => {
@@ -54,8 +64,8 @@ export function dashboardStorage(
         await recover()
         const value = await snapshot()
         const current = async () => (await snapshot()) === value
+        if (!value || new TextEncoder().encode(value).length > 512) throw Error()
         try {
-          if (!value || new TextEncoder().encode(value).length > 512) throw Error()
           await put(marker, dirtyKey, '1')
           await put(version, versionKey, '')
           if ((await snapshot()) !== value) throw Error()

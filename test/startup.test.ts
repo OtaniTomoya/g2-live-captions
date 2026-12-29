@@ -1070,7 +1070,7 @@ it('§251 keeps revoked Todoist credentials out of a stale settings write after 
   }
 })
 
-it.each(['privacy', 'delete', 'interrupted', 'unsupported'] as const)(
+it.each(['privacy', 'delete', 'interrupted', 'unsupported', 'stale'] as const)(
   'isolates widget writes and retries cleanup on %s',
   async (reason) => {
     const { DASHBOARD_ORIGINS } = await import('../src/providers')
@@ -1086,6 +1086,9 @@ it.each(['privacy', 'delete', 'interrupted', 'unsupported'] as const)(
         [briefKey, '以前の内容'],
         [versionKey, '1'],
       ])
+      if (reason === 'stale') values.set(SETTINGS_STORAGE_KEY, '{bad')
+      let locked = false
+      let protectedWrite = false
       if (reason === 'interrupted') values.set(dirtyKey, '1')
       vi.stubGlobal(
         'navigator',
@@ -1093,7 +1096,18 @@ it.each(['privacy', 'delete', 'interrupted', 'unsupported'] as const)(
           userAgent: { value: navigator.userAgent },
           locks: {
             value:
-              reason === 'unsupported' ? undefined : { request: (_name: string, work: () => Promise<void>) => work() },
+              reason === 'unsupported'
+                ? undefined
+                : {
+                    request: async (_name: string, work: () => Promise<void>) => {
+                      locked = true
+                      try {
+                        await work()
+                      } finally {
+                        locked = false
+                      }
+                    },
+                  },
           },
         }),
       )
@@ -1102,11 +1116,25 @@ it.each(['privacy', 'delete', 'interrupted', 'unsupported'] as const)(
       )
       let fail = true
       bridge.setLocalStorage.mockImplementation(async (key: string, value: string) => {
+        if (key === SETTINGS_STORAGE_KEY) protectedWrite = locked
         if (fail && key === briefKey) return false
         values.set(key, value)
         return true
       })
       const opening = boot(root)
+      if (reason === 'stale') {
+        await shows('設定を初期化')
+        fail = false
+        values.set(SETTINGS_STORAGE_KEY, '{"onboarded":true}')
+        confirmAction.mockResolvedValue(true)
+        button('設定を初期化').click()
+        await vi.waitFor(() => expect(root.textContent).not.toContain('設定を初期化'))
+        button().click()
+        await opening
+        expect(values.get(briefKey)).toBe('以前の内容')
+        expect(bridge.setLocalStorage).not.toHaveBeenCalled()
+        return
+      }
       if (reason === 'interrupted' || reason === 'unsupported') {
         await shows(dashboardWarning)
         expect(mounted).not.toHaveBeenCalled()
@@ -1125,6 +1153,7 @@ it.each(['privacy', 'delete', 'interrupted', 'unsupported'] as const)(
         fail = false
         await store.update((s) => ({ ...s, privateMode: true }))
         expect(JSON.parse(values.get(SETTINGS_STORAGE_KEY)!).privateMode).toBe(true)
+        expect(protectedWrite).toBe(true)
       } else expect(values.get(SETTINGS_STORAGE_KEY)).toBe('{"onboarded":true}')
       for (const k of [briefKey, versionKey, dirtyKey]) expect(values.get(k)).toBe('')
     } finally {

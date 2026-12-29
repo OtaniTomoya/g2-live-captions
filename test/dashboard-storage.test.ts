@@ -138,3 +138,10 @@ it('never publishes without a native lock manager', async () => {
   await dashboard.recover()
   expect(kv.set).not.toHaveBeenCalled()
 })
+
+it.each(['', 'あ'.repeat(171)])('preserves the previous brief on invalid input %#', async (input) => {
+  const x = setup()
+  await expect(x.publish(async () => input)).rejects.toThrow()
+  expect(x.set).not.toHaveBeenCalled()
+  expect([...x.values.values()]).toEqual(['前回', '1'])
+})

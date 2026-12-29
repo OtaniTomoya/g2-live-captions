@@ -82,7 +82,7 @@ async function awaitReset(root: HTMLElement, write: Promise<boolean>, applied: (
 export function bridgeKeyValueStore(
   b: Pick<EvenAppBridge, 'callEvenApp' | 'setLocalStorage'>,
   root?: HTMLElement,
-): KeyValueStore {
+): KeyValueStore & { unchanged: () => Promise<boolean> } {
   const read = async (key: string): Promise<string> => {
     const value: unknown = await withTimeout(b.callEvenApp(EvenAppMethod.GetLocalStorage, { key }))
     if (value === null) return ''
@@ -108,6 +108,7 @@ export function bridgeKeyValueStore(
     }
   }
   return {
+    unchanged: async () => previous !== undefined && (await read(SETTINGS_STORAGE_KEY)) === previous,
     get: async (key, options) => {
       const value = await read(key)
       if (!options?.verifyOnly) previous = value
@@ -297,7 +298,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         try {
           if (!db) throw new Error('missing database')
           try {
-            await native.dashboard?.clear()
+            await native.dashboard?.clear(native.unchanged)
           } catch {
             db.close()
             await new Promise<void>((retry) => showStartup(root, dashboardWarning, retry))
