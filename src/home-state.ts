@@ -31,13 +31,25 @@ export const homeEntity = z
     const [domain, id] = value.split('.')
     return !!domain && Object.hasOwn(domains, domain) && id !== 'all' && id !== 'none'
   })
+const modes = z.enum(['off', 'heat', 'cool', 'heat_cool', 'auto', 'dry', 'fan_only'])
+const hvac = z.object({
+  hvac_modes: z.array(modes).max(10).catch([]),
+  min_temp: z.number().optional(),
+  max_temp: z.number().optional(),
+  target_temp_step: z.number().positive().optional(),
+  temperature: z.number().nullish(),
+})
+const alarm = z.object({ code_arm_required: z.boolean().optional(), code_format: z.enum(['number', 'text']).nullish() })
 const response = z.object({
   entity_id: homeEntity,
+  last_changed: z.iso.datetime({ offset: true }).optional(),
   state: z.string().max(32),
   attributes: z.object({
     device_class: z.string().max(64).optional(),
     supported_features: z.number().int().nonnegative().optional(),
     entity_id: z.unknown().optional(),
+    ...hvac.shape,
+    ...alarm.shape,
   }),
 })
 export function homeState(entity: string, raw: unknown) {
@@ -49,6 +61,9 @@ export function homeState(entity: string, raw: unknown) {
   const known = domains[domain].safeParse(state)
   if (!known.success) return
   return {
+    climate: domain === 'climate' ? hvac.parse(attributes) : undefined,
+    alarm: domain === 'alarm_control_panel' ? alarm.parse(attributes) : undefined,
+    changed: result.data.last_changed,
     domain,
     state: known.data,
     features: attributes.supported_features ?? 0,
