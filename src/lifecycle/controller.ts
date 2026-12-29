@@ -208,7 +208,7 @@ export interface LifecycleDeps {
   readonly pageWaitMs?: number
   readonly timeZone?: string
   /** After a finalization reached Dexie (session list refresh for glasses / system exits). */
-  readonly verifyWebdav?: (settings: Settings) => Promise<boolean>
+  readonly verifyWebdav?: (settings: Settings, service?: 'webdav' | 'obsidian') => Promise<boolean>
   readonly verifyGithub?: (settings: Settings) => Promise<boolean>
   readonly verifyHindsight?: (settings: Settings) => Promise<boolean>
   readonly onFinalized?: () => void
@@ -300,7 +300,7 @@ function startUse(mode: Mode, ai: ConversationAI) {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 import { deliverFolder, type FolderGrant } from '../folder-grants'
-import { captureDav, captureGithub, type GithubGrant } from '../github-grants'
+import { captureDav, captureGithub, captureObsidian, type GithubGrant } from '../github-grants'
 import { deliverGithub } from '../github-submit'
 import { autoGrant, sendOnEnd } from '../hindsight-auto'
 import { saveEndedVault, vaultGrant } from '../vault'
@@ -308,6 +308,7 @@ import { deliverDav } from '../webdav-submit'
 
 interface Run {
   noteGrant?: NonNullable<Mode['vaultAuto']>
+  obsGrant?: Promise<GithubGrant | null | undefined>
   davGrant?: Promise<GithubGrant | null | undefined>
   githubGrant?: Promise<GithubGrant | null | undefined>
   folderGrant?: Promise<FolderGrant | null | undefined>
@@ -2027,6 +2028,10 @@ export class LifecycleController implements AppController {
     const consentAtStart = this.d.postprocess?.memoryDestination?.()
     const initialNote = vaultGrant(selectedAtStart, routesAtStart)
     const started = Date.now()
+    const initialObs =
+      initialNote && selectedAtStart && routesAtStart.obsidian && !presentation
+        ? captureObsidian(this.d.db, selectedAtStart, routesAtStart, started).catch(() => null)
+        : undefined
     const initialDav =
       initialNote && selectedAtStart && routesAtStart.webdav && !presentation
         ? captureDav(this.d.db, selectedAtStart, routesAtStart, started).catch(() => null)
@@ -2114,6 +2119,7 @@ export class LifecycleController implements AppController {
       run.exportGrant = initialGrant
     if (run.persisted && !presentation && initialNote && vaultGrant(mode, settings)?.consent === initialNote.consent)
       run.noteGrant = initialNote
+    if (run.noteGrant && initialObs) run.obsGrant = initialObs
     if (run.noteGrant && initialDav) run.davGrant = initialDav
     if (run.noteGrant && initialGithub) run.githubGrant = initialGithub
     if (run.noteGrant && initialFolder) run.folderGrant = initialFolder
@@ -2588,8 +2594,8 @@ export class LifecycleController implements AppController {
             settings,
           )?.consent === grant.consent
         const owner = { settings, active }
-        void Promise.all([run.folderGrant, run.githubGrant, run.davGrant])
-          .then(([folder, github, dav]) =>
+        void Promise.all([run.folderGrant, run.githubGrant, run.davGrant, run.obsGrant])
+          .then(([folder, github, dav, obs]) =>
             saveEndedVault(
               this.d.db,
               run.id,
@@ -2618,6 +2624,18 @@ export class LifecycleController implements AppController {
                       exportLifetime ?? AbortSignal.abort(),
                     )
                 : dav,
+              obs
+                ? (note) =>
+                    deliverDav(
+                      this.d.db,
+                      run.id,
+                      obs,
+                      note,
+                      { ...owner, verify: async () => !!(await this.d.verifyWebdav?.(settings, 'obsidian')) },
+                      exportLifetime ?? AbortSignal.abort(),
+                      'obsidian',
+                    )
+                : obs,
             ),
           )
           .finally(() => {

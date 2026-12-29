@@ -3,11 +3,14 @@ import { containsCredential, type Settings } from '../config'
 import {
   authorizeDav,
   authorizeGithub,
+  authorizeObsidian,
   type GithubGrant,
   revokeDav,
   revokeGithub,
+  revokeObsidian,
   validDav,
   validGrant,
+  validObsidian,
 } from '../github-grants'
 import { ambiguousFolderMode, type Mode } from '../modes'
 import { vaultGrant } from '../vault'
@@ -18,27 +21,32 @@ import { useRecords } from './people'
 import { useExport } from './use-export'
 
 type Selection = { mode: Mode; previous: GithubGrant | undefined; settings: Settings }
-export function GithubAuto({ settings, dav = false }: { settings: Settings; dav?: boolean }) {
+type Destination = 'github' | 'webdav' | 'obsidian'
+export function GithubAuto({ settings, destination = 'github' }: { settings: Settings; destination?: Destination }) {
   const { store } = useEnv()
   const { modes } = useData()
   const [selected, select] = useState<Selection>()
   const [message, say] = useState('')
-  const service = dav ? 'WebDAV' : 'GitHub'
+  const obs = destination === 'obsidian'
+  const dav = destination !== 'github'
+  const service = obs ? 'Obsidian' : dav ? 'WebDAV' : 'GitHub'
   const { value, notice } = useRecords(
     async () => ({
-      grants: await (dav ? store.db.davGrants : store.db.githubGrants).toArray(),
-      epoch: dav ? await store.db.davEpoch.get('current') : undefined,
+      grants: await (obs ? store.db.obsGrants : dav ? store.db.davGrants : store.db.githubGrants).toArray(),
+      epoch: dav ? await (obs ? store.db.obsEpoch : store.db.davEpoch).get('current') : undefined,
     }),
     undefined,
     true,
   )
   const eligible = modes.filter((m) => vaultGrant(m, settings))
-  if (settings.privateMode || !(dav ? settings.webdav : settings.github)) return null
-  if (dav && value?.epoch && value.epoch.revision !== settings.webdav?.revision)
-    return <Hint>WebDAVの自動送信を停止しています。保存先と権限を確認し、接続を解除してから接続し直してください。</Hint>
+  if (settings.privateMode || !settings[destination]) return null
+  if (dav && value?.epoch && value.epoch.revision !== settings[destination]?.revision)
+    return (
+      <Hint>{service}の自動送信を停止しています。保存先と権限を確認し、接続を解除してから接続し直してください。</Hint>
+    )
   const target = settings.github?.destination
   const unsafe = dav
-    ? !settings.webdav || containsCredential(settings.webdav.origin, settings)
+    ? !settings[destination] || containsCredential(settings[destination].origin, settings)
     : !target || [target.owner, target.repo, target.branch].some((s) => containsCredential(s, settings))
   return (
     <>
@@ -51,7 +59,7 @@ export function GithubAuto({ settings, dav = false }: { settings: Settings; dav?
       {value &&
         eligible.map((mode) => {
           const previous = value.grants.find((g) => g.mode === mode.id)
-          const enabled = (dav ? validDav : validGrant)(previous, mode, settings)
+          const enabled = (obs ? validObsidian : dav ? validDav : validGrant)(previous, mode, settings)
           const visible = visibleFolderName(mode.name, settings) && !ambiguousFolderMode(mode, modes)
           const choosing =
             selected?.settings === settings &&
@@ -70,7 +78,7 @@ export function GithubAuto({ settings, dav = false }: { settings: Settings; dav?
               {choosing && (enabled || (visible && !unsafe)) ? (
                 <Confirm
                   selection={selected}
-                  dav={dav}
+                  destination={destination}
                   enabled={enabled}
                   close={(result) => {
                     select(undefined)
@@ -98,12 +106,12 @@ export function GithubAuto({ settings, dav = false }: { settings: Settings; dav?
 }
 function Confirm({
   selection,
-  dav,
+  destination,
   enabled,
   close,
 }: {
   selection: Selection
-  dav: boolean
+  destination: Destination
   enabled: boolean
   close: (s: string) => void
 }) {
@@ -118,15 +126,20 @@ function Confirm({
   const [busy, set] = useState(false)
   const [checked, check] = useState(false)
   const target = settings.github?.destination
-  const service = dav ? 'WebDAV' : 'GitHub'
+  const obs = destination === 'obsidian'
+  const dav = destination !== 'github'
+  const service = obs ? 'Obsidian' : dav ? 'WebDAV' : 'GitHub'
   async function submit() {
     if (!active() || running.current || (!enabled && !checked)) return
     running.current = true
     set(true)
     try {
-      if (enabled && previous) await (dav ? revokeDav : revokeGithub)(store.db, previous)
-      else if (await (dav ? store.verifyWebdav(settings) : store.verifyGithub(settings)))
-        await (dav ? authorizeDav : authorizeGithub)(store.db, mode, previous?.consent, { settings, active })
+      if (enabled && previous) await (obs ? revokeObsidian : dav ? revokeDav : revokeGithub)(store.db, previous)
+      else if (await (dav ? store.verifyWebdav(settings, destination) : store.verifyGithub(settings)))
+        await (obs ? authorizeObsidian : dav ? authorizeDav : authorizeGithub)(store.db, mode, previous?.consent, {
+          settings,
+          active,
+        })
       else throw Error()
       if (active()) close(enabled ? '自動送信を解除しました。' : '次の会話から自動送信を許可しました。')
     } catch {
@@ -138,7 +151,7 @@ function Confirm({
       <Hint>
         <bdi style={{ overflowWrap: 'anywhere' }}>
           {dav
-            ? settings.webdav?.origin + '/vault/　ユーザー名 g2'
+            ? settings[destination]?.origin + (obs ? '/vault/G2/' : '/vault/　ユーザー名 g2')
             : target && (
                 <>
                   {target.owner}/{target.repo}（ID {target.repoId}）　{target.branch}
@@ -154,7 +167,7 @@ function Confirm({
             次の会話から通常終了時に、このモードで新しく自動保存したマイクノートの全文を毎回、確認なしで平文で送ります。削除後も履歴が残り、共有・公開すると他の人に読まれるおそれがあります。
           </Hint>
           <Hint>
-            複数の保存先を許可すると、それぞれに全文を送ります。画面を離れたり許可を解除したりしても送信開始後の書き込みは取り消せません。
+            複数の保存先を許可すると、それぞれに全文を送ります。同じ保管庫に複数の方法で送ると、重複や同名ファイルの競合が起きることがあります。画面を離れたり許可を解除したりしても送信開始後の書き込みは取り消せません。
           </Hint>
           {dav ? (
             <Hint>
@@ -166,7 +179,8 @@ function Confirm({
           <ion-item>
             <ion-checkbox
               data-github={dav ? undefined : 'automatic'}
-              data-dav={dav ? 'automatic' : undefined}
+              data-obs={obs ? 'automatic' : undefined}
+              data-dav={destination === 'webdav' ? 'automatic' : undefined}
               disabled={busy}
               checked={checked}
               onionChange={(e: Event) => check(evChecked(e))}

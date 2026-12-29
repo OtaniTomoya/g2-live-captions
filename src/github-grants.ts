@@ -14,9 +14,9 @@ const schema = z.strictObject({
   grantedAt: z.int().nonnegative(),
 })
 export type GithubGrant = z.infer<typeof schema>
-function permissions(service: 'github' | 'webdav') {
-  const grants = service === 'github' ? 'githubGrants' : 'davGrants'
-  const epochs = service === 'github' ? 'githubEpoch' : 'davEpoch'
+function permissions(service: 'github' | 'webdav' | 'obsidian') {
+  const grants = service === 'github' ? 'githubGrants' : service === 'obsidian' ? 'obsGrants' : 'davGrants'
+  const epochs = service === 'github' ? 'githubEpoch' : service === 'obsidian' ? 'obsEpoch' : 'davEpoch'
   async function targetId(settings: Settings) {
     const saved = settings[service]
     if (!saved) return
@@ -30,7 +30,9 @@ function permissions(service: 'github' | 'webdav') {
             saved.destination.repoId,
             saved.destination.branch,
           ])
-        : JSON.stringify(['webdav', saved.revision, saved.origin, '/vault/', 'g2'])
+        : service === 'obsidian'
+          ? JSON.stringify([service, saved.revision, saved.origin, '/vault/G2/'])
+          : JSON.stringify(['webdav', saved.revision, saved.origin, '/vault/', 'g2'])
     const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data))
     return btoa(String.fromCharCode(...new Uint8Array(bytes)))
   }
@@ -134,3 +136,12 @@ export const {
   captureGithub: captureDav,
   stillAuthorized: stillDav,
 } = permissions('webdav')
+
+export const {
+  currentGithub: currentObsidian,
+  authorizeGithub: authorizeObsidian,
+  captureGithub: captureObsidian,
+  stillAuthorized: stillObsidian,
+  validGrant: validObsidian,
+  revokeGithub: revokeObsidian,
+} = permissions('obsidian')

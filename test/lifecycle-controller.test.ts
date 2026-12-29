@@ -15609,3 +15609,142 @@ it.each([
     vi.unstubAllGlobals()
   }
 })
+
+import { authorizeObsidian } from '../src/github-grants'
+import { OBSIDIAN_ORIGINS } from '../src/providers'
+
+it.each([
+  'ok',
+  'late',
+  'revoked',
+  'replace',
+  'gap',
+  'offline',
+  'changed',
+  'conflict',
+  'access',
+  'reconnected',
+  'background',
+  'dual',
+  'dualDenied',
+  'dualConflict',
+] as const)('§232 Obsidian automatic delivery %s', async (kind) => {
+  const origin = 'https://notes.example.org'
+  const dav = 'https://dav.example.org'
+  const hosts = OBSIDIAN_ORIGINS as Set<string>
+  const peers = WEBDAV_ORIGINS as Set<string>
+  hosts.add(origin)
+  peers.add(dav)
+  vi.stubGlobal('origin', 'https://app.example.org')
+  try {
+    const original = BUILTIN_MODES.find((m) => m.id === 'conversation')!
+    const mode = {
+      ...original,
+      vaultAuto: { mode: original.id, revision: crypto.randomUUID(), consent: crypto.randomUUID() },
+    }
+    const obsidian = { origin, revision: crypto.randomUUID(), apiKey: 'g2obs_' + 'x'.repeat(43) }
+    const webdav = { origin: dav, revision: obsidian.revision, apiKey: 'g2dav_' + 'z'.repeat(43) }
+    const settings = configured({ obsidian, webdav, mic: 'phone', lensHintSeen: true })
+    const onFinalized = vi.fn()
+    const env = setup({
+      settings,
+      modes: [mode],
+      deps: {
+        onFinalized,
+        verifyWebdav: async (_settings, service) => (service === 'obsidian' ? kind !== 'changed' : true),
+      },
+    })
+    const owner = { settings, active: () => true }
+    await env.db.modes.put(mode)
+    if (kind !== 'late') await authorizeObsidian(env.db, mode, undefined, owner)
+    const dual = kind.startsWith('dual')
+    if (dual) await authorizeDav(env.db, mode, undefined, owner)
+    await advance(10)
+    let body: BodyInit | null | undefined
+    const network = vi.fn(async (url: string, init: RequestInit) => {
+      if (kind === 'dualConflict') {
+        if (url.startsWith(origin + '/')) return new Response(null, { status: 412 })
+        if (init.method === 'HEAD') return new Response(null, { status: 404 })
+        if (init.method === 'PUT') {
+          body = init.body
+          return new Response(null, { status: 201 })
+        }
+        return new Response(body)
+      }
+      if (url.startsWith(dav + '/')) return new Response(null, { status: 403 })
+      if (kind === 'reconnected') {
+        await env.db.obsEpoch.put({ id: 'current', revision: crypto.randomUUID() })
+        return new Response(null, { status: 403 })
+      }
+      if (kind === 'access' || kind === 'dualDenied') return new Response(null, { status: 403 })
+      if (kind === 'conflict') return new Response(null, { status: 412 })
+      if (kind === 'offline') throw Error()
+      if (init.method === 'PUT') {
+        body = init.body
+        return new Response(null, { status: 204 })
+      }
+      return new Response(body)
+    })
+    vi.stubGlobal('fetch', network)
+    await startPhone(env)
+    const id = env.live()!.id
+    await say(env, '架空の発話')
+    if (kind === 'revoked') await env.db.obsGrants.clear()
+    if (kind === 'replace') await env.db.obsEpoch.put({ id: 'current', revision: crypto.randomUUID() })
+    if (kind === 'late') await authorizeObsidian(env.db, mode, undefined, owner)
+    if (kind === 'gap') {
+      env.fb.audioFrame()
+      await advance(20000)
+      env.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+      await settle()
+      await advance(CHECKPOINT_MS)
+      expect((await env.db.sessions.get(id))?.gaps).toHaveLength(1)
+    }
+    onFinalized.mockClear()
+    const ending = env.c.end()
+    if (kind === 'background') {
+      env.c.suspendProcessing('page')
+      env.c.resumeProcessing()
+    }
+    await finish(ending)
+    await waitForVaultDelivery(onFinalized)
+    const saved = await env.db.sessions.get(id)
+    const success = kind === 'ok' || kind === 'dual'
+    const paused = kind === 'dualConflict' || kind === 'access' || kind === 'conflict' || kind === 'dualDenied'
+    expect(saved?.obsOutcome).toBe(
+      success
+        ? 'verified'
+        : paused
+          ? 'paused'
+          : kind === 'offline'
+            ? 'unconfirmed'
+            : kind === 'late'
+              ? undefined
+              : 'skipped',
+    )
+    expect(saved?.davOutcome).toBe(kind === 'dualConflict' ? 'verified' : dual ? 'paused' : undefined)
+    const calls = network.mock.calls.filter(([url]) => url.startsWith(origin + '/vault/G2/'))
+    expect(calls.map(([, init]) => init.method)).toEqual(
+      success ? ['PUT', 'GET'] : paused || kind === 'offline' || kind === 'reconnected' ? ['PUT'] : [],
+    )
+    for (const [, init] of calls)
+      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer ' + obsidian.apiKey)
+    expect(network.mock.calls.length).toBe(calls.length + (kind === 'dualConflict' ? 3 : dual ? 1 : 0))
+    if (paused) {
+      expect(await env.db.obsGrants.count()).toBe(0)
+      await expect(authorizeObsidian(env.db, mode, undefined, owner)).rejects.toThrow()
+    }
+    if (kind === 'dualConflict') {
+      expect(await env.db.davGrants.count()).toBe(1)
+      const row = await env.db.vault.where('sessionId').equals(id).first()
+      expect(row?.webdav?.status).toBe('verified')
+      expect(row?.obsidian?.status).toBe('conflict')
+    }
+    if (kind === 'dual') expect(await env.db.obsGrants.count()).toBe(1)
+    if (kind === 'reconnected') expect((await env.db.obsEpoch.get('current'))?.revision).toBeTruthy()
+  } finally {
+    hosts.clear()
+    peers.clear()
+    vi.unstubAllGlobals()
+  }
+})
