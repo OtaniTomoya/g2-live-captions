@@ -43,6 +43,7 @@ export function selectTaskList(
   return db.transaction('rw', [db.taskSelections, db.taskLinks, db.deletion], async () => {
     const old = await db.taskSelections.get(service)
     if (!active() || old?.generation !== previous || (await db.deletion.count())) throw new TaskExpired()
+    if (old?.pending) await expireOtherPreviews(db, service)
     if (old) await db.taskLinks.where('generation').equals(old.generation).delete()
     const selection = selected
       ? { ...selected, service, generation: crypto.randomUUID(), importStamp: crypto.randomUUID() }

@@ -137,3 +137,13 @@ it.each(['account', 'list', 'remote', 'version'])('rejects a credential in %s', 
     expect(await db.taskLinks.count()).toBe(0)
   }
 })
+it.each([null, { account: 'a', list: 'next' }])(
+  'invalidates previews opened during a pending creation when changing selection %#',
+  async (next) => {
+    const attempt = await reserve()
+    await attempt.take()
+    const other = (await selectTaskList(db, 'todoist', undefined, target, active))!
+    await selectTaskList(db, 'google', selection.generation, next, active)
+    await expect(reserveTaskCreation(db, other, row, owner)).rejects.toThrow(TaskExpired)
+  },
+)
