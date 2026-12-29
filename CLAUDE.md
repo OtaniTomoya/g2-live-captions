@@ -292,3 +292,4 @@ module.
 - §268 src/caldav-create.ts, src/caldav-discovery.ts and src/ui/caldav-outbox.tsx handle one approved creation and reconciliation. See test/caldav-{create,outbox}.test.ts.
 - §269 src/caldav-linked.ts, src/ui/caldav-linked.tsx and src/caldav-discovery.ts handle conditional linked updates and deletion. See test/caldav-linked{,-ui}.test.ts.
 - §270 src/caldav-evidence.ts verifies deletion receipts from worker/caldav/caldav-journal.ts. See test/caldav-{evidence,journal,removals}.test.ts.
+- §271 src/dashboard-package.ts emits optional Widget JSON from vite.config.ts. src/dashboard.ts builds a bounded Japanese brief. worker/dashboard returns static text only.

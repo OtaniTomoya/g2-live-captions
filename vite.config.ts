@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { transliterate } from 'transliteration'
 import { defineConfig, type Plugin } from 'vite'
+import { widgetPackage } from './src/dashboard-package'
+import { DASHBOARD_ORIGINS, dashboardSite } from './src/providers'
 
 // Fontsource's declared Unicode ranges include unassigned glyphs. Index actual glyphs at build time.
 function fontIndex(): Plugin {
@@ -111,6 +113,7 @@ export default defineConfig({
     ],
   },
   plugins: [
+    widgetPackage(dashboardSite(), DASHBOARD_ORIGINS.size),
     romanization(),
     fontIndex(),
     pdfParser(),
