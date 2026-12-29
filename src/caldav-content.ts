@@ -59,7 +59,7 @@ function taskContent(raw: string, settings: Settings) {
     todo?.name !== 'VTODO' ||
     todo.components.length ||
     calendar.properties.length > 1 ||
-    calendar.properties.some((p) => p.name !== 'CALSCALE' || p.value.toUpperCase() !== 'GREGORIAN' || !plain(p))
+    calendar.properties.some((p) => p.name !== 'CALSCALE' || !/^GREGORIAN$/i.test(p.value) || !plain(p))
   )
     return null
   // The library normalizes repeated calendar headers. Require a lossless round trip
@@ -80,7 +80,7 @@ function taskContent(raw: string, settings: Settings) {
       p.name === 'DUE'
         ? Object.keys(p.parameters).length !== 1 ||
           p.parameters.VALUE?.length !== 1 ||
-          p.parameters.VALUE[0]?.toUpperCase() !== 'DATE'
+          !/^DATE$/i.test(p.parameters.VALUE[0] ?? '')
         : !plain(p)
     )
       return null
@@ -104,9 +104,9 @@ function taskContent(raw: string, settings: Settings) {
   const deadline = properties.get('DUE')
   if (deadline !== undefined && !/^\d{8}$/.test(deadline)) return null
   const due = deadline?.replace(/^(\d{4})(\d\d)(\d\d)$/, '$1-$2-$3') ?? null
-  const status = properties.get('STATUS')?.toUpperCase() ?? 'NEEDS-ACTION'
-  const done = status === 'COMPLETED'
-  if (!done && (status !== 'NEEDS-ACTION' || properties.has('COMPLETED'))) return null
+  const status = properties.get('STATUS') ?? 'NEEDS-ACTION'
+  const done = /^COMPLETED$/i.test(status)
+  if (!done && (!/^NEEDS-ACTION$/i.test(status) || properties.has('COMPLETED'))) return null
   for (const key of ['CREATED', 'LAST-MODIFIED', 'COMPLETED'])
     if (properties.has(key) && !time(properties.get(key)!)) return null
   if (properties.has('PERCENT-COMPLETE') && properties.get('PERCENT-COMPLETE') !== (done ? '100' : '0')) return null

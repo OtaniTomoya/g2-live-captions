@@ -151,3 +151,12 @@ it('preserves escaped description text and a valid class', () => {
   const raw = extra('CLASS:PRIVATE').replace('説明', '説明\\N次の行\\,続き\\;終')
   expect(updateTodo(raw, value, settings, now)).toContain('説明\\N次の行\\,続き\\;終')
 })
+it.each([
+  ['NEEDS-ACTION', 'NEEDſ-ACTION'],
+  ['NEEDS-ACTION', 'NEEDS-ACTıON'],
+  ['GREGORIAN', 'GREGORıAN'],
+])('rejects non-ASCII enumeration %s as %s', (valid, invalid) => {
+  const raw = source.replace(valid, invalid)
+  expect(readTodo(raw, settings)).toBeNull()
+  expect(updateTodo(raw, value, settings, now)).toBeNull()
+})
