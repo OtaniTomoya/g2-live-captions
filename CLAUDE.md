@@ -293,3 +293,4 @@ module.
 - §269 src/caldav-linked.ts, src/ui/caldav-linked.tsx and src/caldav-discovery.ts handle conditional linked updates and deletion. See test/caldav-linked{,-ui}.test.ts.
 - §270 src/caldav-evidence.ts verifies deletion receipts from worker/caldav/caldav-journal.ts. See test/caldav-{evidence,journal,removals}.test.ts.
 - §271 src/dashboard-package.ts emits optional Widget JSON from vite.config.ts. src/dashboard.ts builds a bounded Japanese brief. worker/dashboard returns static text only.
+- §272 src/dashboard-storage.ts serializes verified native writes, interruption recovery and clearing. See src/main.ts and src/ui/store.ts for startup and reset.

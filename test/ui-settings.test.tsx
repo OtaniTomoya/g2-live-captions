@@ -2005,6 +2005,23 @@ describe('プライベートモード', () => {
     },
   )
 
+  it('warns when the dashboard copy cannot be removed before privacy', async () => {
+    const h = await harness()
+    const { dashboardStorage } = await import('../src/dashboard-storage')
+    const broken = {
+      get: async () => {
+        throw Error()
+      },
+      set: async () => false,
+    }
+    Object.assign(h.kv, { dashboard: dashboardStorage(broken, broken, broken, undefined) })
+    h.env.nav.selectTab('settings')
+    await settle()
+    await ion($('[data-field="privateMode"]'), 'ionChange', { checked: true })
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toContain('カードを外し'))
+    expect(h.store.get().settings.privateMode).toBe(false)
+  })
+
   it('identifies a pending mic selection when declining a privacy change', async () => {
     const h = await harness()
     h.env.nav.selectTab('settings')

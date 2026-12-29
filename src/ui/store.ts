@@ -20,6 +20,7 @@ import {
   todoistRecord,
   validResetId,
 } from '../config'
+import { dashboardWarning } from '../dashboard-storage'
 import {
   type AppDB,
   changeFolder,
@@ -64,6 +65,7 @@ export const CALDAV_REMOVAL = 'CalDAVのタスクは残ります。専用パス�
 export const TODOIST_REMOVAL = 'Todoistのタスクは残ります。連携していた場合はTodoistでトークンを失効させてください。'
 export const ONEDRIVE_REMOVAL = 'OneDriveを連携していた場合はMicrosoftアカウントでOneDriveの許可を取り消してください。'
 export const DELETE_FAILURE = {
+  dashboard: dashboardWarning,
   changed: '削除の状態が変わりました。再読み込みして最新の状態を確認してください。',
   prepare: '削除の準備ができませんでした。スマホの空き容量を確認して再試行してください。',
   settings: '設定とキーの削除を確認できません。接続を確認して、もう一度削除してください。',
@@ -79,6 +81,11 @@ export function deletionMessage(error: unknown): string {
 export async function finishDeletion(kv: KeyValueStore, db: AppDB, id: string): Promise<void> {
   const stillPending = async () => (await db.deletion.get('all'))?.id === id
   if (!validResetId(id) || !(await stillPending())) throw new Error(DELETE_FAILURE.prepare)
+  try {
+    await kv.dashboard?.clear(stillPending)
+  } catch {
+    throw Error(DELETE_FAILURE.dashboard)
+  }
   try {
     const key = SETTINGS_STORAGE_KEY
     const marker = resetDocument(id)
@@ -436,7 +443,10 @@ export class AppStore {
         if (id) await this.db.deletion.put({ scope: 'privacy', id })
         if (guard) await guard()
         if (changed && !active()) throw new ExpiredScreen()
-        if (changed && next[service]) {
+        const persist = () => this.persistSettings(next, tasksChanged || changed)
+        if (next.privateMode && !this.data.settings.privateMode && this.kv.dashboard) {
+          await this.kv.dashboard.clear(undefined, persist)
+        } else if (changed && next[service]) {
           try {
             await this.persistSettings(next, tasksChanged || changed)
             const saved = await loadSettings(this.kv, { verifyOnly: true })

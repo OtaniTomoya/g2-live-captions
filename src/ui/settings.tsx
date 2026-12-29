@@ -9,6 +9,7 @@ import {
   SettingsSchema,
   unsafeModelLabel,
 } from '../config'
+import { DashboardCleanupError } from '../dashboard-storage'
 import { type UsageRow, watchDailyUsage } from '../db'
 import { abortable } from '../llm/client'
 import { archiveOrigin, backupOrigin, caldavOrigin, WHITELIST } from '../providers'
@@ -70,7 +71,11 @@ function PrivacySwitch() {
     try {
       await env.store.update((s) => ({ ...s, privateMode: value, debugLog: value ? false : s.debugLog }))
       if (value) env.controller.clearLog()
-    } catch {
+    } catch (error) {
+      if (error instanceof DashboardCleanupError) {
+        if (env.store.active()) env.overlays.toast(error.message + 'プライベートモードはオフのままです。', 'danger')
+        return
+      }
       if (env.store.active())
         env.overlays.toast(
           '保存を確認できませんでした。現在はプライベートモードが' +

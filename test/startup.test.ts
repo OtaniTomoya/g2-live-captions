@@ -1069,3 +1069,119 @@ it('§251 keeps revoked Todoist credentials out of a stale settings write after 
     await db.delete()
   }
 })
+
+it.each(['privacy', 'delete', 'interrupted', 'unsupported', 'stale'] as const)(
+  'isolates widget writes and retries cleanup on %s',
+  async (reason) => {
+    const { DASHBOARD_ORIGINS } = await import('../src/providers')
+    const { briefKey, versionKey } = await import('../src/dashboard-package')
+    const { dirtyKey, dashboardWarning } = await import('../src/dashboard-storage')
+    const site = 'https://dashboard.example.invalid'
+    const sites = DASHBOARD_ORIGINS as Set<string>
+    sites.add(site)
+    try {
+      const { bridge } = fixture()
+      const values = new Map([
+        [SETTINGS_STORAGE_KEY, '{"onboarded":true}'],
+        [briefKey, '以前の内容'],
+        [versionKey, '1'],
+      ])
+      if (reason === 'stale') values.set(SETTINGS_STORAGE_KEY, '{bad')
+      let locked = false
+      let protectedWrite = false
+      if (reason === 'interrupted') values.set(dirtyKey, '1')
+      vi.stubGlobal(
+        'navigator',
+        Object.create(navigator, {
+          userAgent: { value: navigator.userAgent },
+          locks: {
+            value:
+              reason === 'unsupported'
+                ? undefined
+                : {
+                    request: async (_name: string, work: () => Promise<void>) => {
+                      locked = true
+                      try {
+                        await work()
+                      } finally {
+                        locked = false
+                      }
+                    },
+                  },
+          },
+        }),
+      )
+      bridge.callEvenApp.mockImplementation(
+        async (...args: unknown[]) => values.get((args[1] as { key: string }).key) ?? '',
+      )
+      let fail = true
+      bridge.setLocalStorage.mockImplementation(async (key: string, value: string) => {
+        if (key === SETTINGS_STORAGE_KEY) protectedWrite = locked
+        if (fail && key === briefKey) return false
+        values.set(key, value)
+        return true
+      })
+      const opening = boot(root)
+      if (reason === 'stale') {
+        await shows('設定を初期化')
+        fail = false
+        values.set(SETTINGS_STORAGE_KEY, '{"onboarded":true}')
+        confirmAction.mockResolvedValue(true)
+        button('設定を初期化').click()
+        await vi.waitFor(() => expect(root.textContent).not.toContain('設定を初期化'))
+        button().click()
+        await opening
+        expect(values.get(briefKey)).toBe('以前の内容')
+        expect(bridge.setLocalStorage).not.toHaveBeenCalled()
+        return
+      }
+      if (reason === 'interrupted' || reason === 'unsupported') {
+        await shows(dashboardWarning)
+        expect(mounted).not.toHaveBeenCalled()
+        fail = false
+        button().click()
+      }
+      await opening
+      const store = data().store
+      if (reason === 'delete') {
+        await expect(store.deleteAll()).rejects.toThrow(dashboardWarning)
+        expect(await store.db.deletion.get('all')).toBeDefined()
+        fail = false
+        await store.deleteAll()
+        expect(await store.db.deletion.get('all')).toBeUndefined()
+      } else if (reason === 'privacy') {
+        fail = false
+        await store.update((s) => ({ ...s, privateMode: true }))
+        expect(JSON.parse(values.get(SETTINGS_STORAGE_KEY)!).privateMode).toBe(true)
+        expect(protectedWrite).toBe(true)
+      } else expect(values.get(SETTINGS_STORAGE_KEY)).toBe('{"onboarded":true}')
+      for (const k of [briefKey, versionKey, dirtyKey]) expect(values.get(k)).toBe('')
+    } finally {
+      sites.delete(site)
+    }
+  },
+)
+
+it('rechecks the dashboard snapshot after a slow native read before enabling the widget', async () => {
+  const { dashboardStorage } = await import('../src/dashboard-storage')
+  const { briefKey, versionKey } = await import('../src/dashboard-package')
+  const values = new Map<string, string>()
+  let active = true
+  const { bridge } = fixture()
+  bridge.callEvenApp.mockImplementation(async (...args: unknown[]) => {
+    const key = (args[1] as { key: string }).key
+    if (key === versionKey && values.get(briefKey)) active = false
+    return values.get(key) ?? ''
+  })
+  bridge.setLocalStorage.mockImplementation(async (key: string, value: string) => {
+    values.set(key, value)
+    return true
+  })
+  const store = () => bridgeKeyValueStore(bridge)
+  const dashboard = dashboardStorage(store(), store(), store(), {
+    request: (_name: string, work: () => Promise<void>) => work(),
+  } as LockManager)
+  await expect(dashboard.publish(async () => (active ? '新しい内容' : '取消'))).rejects.toThrow()
+  expect(bridge.setLocalStorage).not.toHaveBeenCalledWith(versionKey, '1')
+  expect(values.get(briefKey)).toBe('')
+})
