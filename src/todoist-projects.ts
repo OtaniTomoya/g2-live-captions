@@ -5,6 +5,7 @@ import { abortable } from './llm/client'
 import { TODOIST_API } from './providers'
 import { limitedBody } from './search'
 import type { Selection } from './task-links'
+import { latestDeletion } from './todoist-history'
 import {
   type Interval,
   todoistId as id,
@@ -254,6 +255,48 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
     return data
   }
   const load = pages(fetchPage, (row) => todoistObservation(row, list, settings))
+  function deletion(remote: string, baseline: string) {
+    async function history(cursor?: string) {
+      await personal()
+      const url = new URL(TODOIST_API + '/api/v1/activities')
+      url.searchParams.set('object_type', 'item')
+      url.searchParams.set('object_id', remote)
+      url.searchParams.set('parent_project_id', list)
+      url.searchParams.set('workspace_id', 'null')
+      url.searchParams.set('limit', '200')
+      if (cursor) url.searchParams.set('cursor', cursor)
+      const data = await read(url)
+      await personal()
+      return data
+    }
+    async function observe() {
+      try {
+        const marker = await latestDeletion(list, remote, baseline, history, unsafe)
+        if (!marker) throw 'changed'
+        const pending = response.parse(await fetchPage(undefined, remote))
+        if (pending.results.length || pending.next_cursor) throw 'changed'
+        if (!active() || !(await verified()) || !active()) throw 'cancelled'
+        return {
+          remote,
+          version: 'd' + marker.id + '_' + Date.parse(marker.at),
+          deletedAt: marker.at,
+          value: 'deleted' as const,
+          scheduled: false,
+        }
+      } catch (error) {
+        return fail(error)
+      }
+    }
+    async function verify(before: { remote: string; version: string; value: unknown }) {
+      const expected = before.version
+      const at = 'deletedAt' in before ? before.deletedAt : undefined
+      if (remote !== before.remote || before.value !== 'deleted') return { error: 'changed' as const }
+      const next = await observe()
+      if ('error' in next || (next.version === expected && next.deletedAt === at)) return next
+      return { error: 'changed' as const }
+    }
+    return { service: 'todoist' as const, account, list, generation, baseline, remote, observe, verify }
+  }
   async function confirm(remote: string, single = false): Promise<Item | Failure> {
     try {
       const { results, next_cursor } = response.parse(await fetchPage(undefined, remote))
@@ -359,5 +402,6 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
     create,
     active,
     candidates,
+    deletion,
   }
 }

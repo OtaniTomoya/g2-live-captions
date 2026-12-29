@@ -26,7 +26,7 @@ it('distinguishes civil deadlines from schedules without exposing descriptions',
   const first = await observe()
   expect(first).toEqual({
     remote: 'one',
-    version: expect.stringMatching(/^[0-9a-f]{64}$/),
+    version: expect.stringMatching(/^t[0-9]+_[0-9a-f]{64}$/),
     value: { title: '**確認**', due: '2028-02-29', done: false },
     scheduled: true,
   })
@@ -345,4 +345,110 @@ it.each([
   page({ items: [finished, other] })
   page({ results: [] })
   expect(await reader.verify(result.items[0]!)).toEqual(valid ? result.items[0] : { error: 'changed' })
+})
+
+const deleted = {
+  id: 11,
+  object_type: 'item',
+  object_id: 'one',
+  parent_project_id: 'personal',
+  event_type: 'deleted',
+  event_date: '2024-02-01T00:00:00Z',
+}
+it.each(['same', 'different', 'reappeared', 'shared', 'unavailable', 'incomplete', 'newer'])(
+  'rechecks scoped activity and absence on %s',
+  async (reason) => {
+    const { send, page, deletion } = setup()
+    const initial = await observe({ updated_at: '2024-01-01T00:00:00Z' })
+    const reader = deletion('one', initial!.version)
+    const earlier = { ...deleted, id: 10, event_type: 'added', event_date: '2024-01-01T00:00:00Z' }
+    page({ results: [deleted], next_cursor: 'more' })
+    page({ results: [earlier], next_cursor: null })
+    page({ results: [], next_cursor: null })
+    const marker = await reader.observe()
+    if ('error' in marker) throw Error()
+    expect(marker.value).toBe('deleted')
+    const url = new URL(String(send.mock.calls[1]![0]))
+    expect(url.origin + url.pathname).toBe('https://api.todoist.com/api/v1/activities')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      object_id: 'one',
+      object_type: 'item',
+      parent_project_id: 'personal',
+      workspace_id: 'null',
+      limit: '200',
+    })
+    expect(new URL(String(send.mock.calls[4]![0])).searchParams.get('cursor')).toBe('more')
+    expect(send.mock.calls[7]![0]).toBe(tasksUrl + '&ids=one')
+    if (reason === 'unavailable')
+      send.mockResolvedValueOnce(Response.json(personal)).mockResolvedValueOnce(new Response(null, { status: 403 }))
+    else {
+      page(
+        {
+          results: [
+            { ...deleted, id: reason === 'different' ? 12 : 11 },
+            reason === 'newer' ? { ...earlier, event_date: '2024-02-02T00:00:00Z' } : earlier,
+          ],
+          next_cursor: null,
+        },
+        { ...personal, is_shared: reason === 'shared' },
+      )
+      page({ results: reason === 'reappeared' ? [sample] : [], next_cursor: reason === 'incomplete' ? 'x' : null })
+    }
+    const checked = await reader.verify(marker)
+    if (reason === 'same') expect(checked).toEqual(marker)
+    else expect(checked).toHaveProperty('error')
+    expect(send.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+  },
+)
+
+it('rejects a different event time even within the same millisecond after approval', async () => {
+  const { page, deletion } = setup()
+  const initial = await observe({ updated_at: '2024-01-01T00:00:00Z' })
+  const reader = deletion('one', initial!.version)
+  for (const fraction of ['000001', '000002']) {
+    page({ results: [{ ...deleted, event_date: '2024-02-01T00:00:00.' + fraction + 'Z' }], next_cursor: null })
+    page({ results: [], next_cursor: null })
+  }
+  const marker = await reader.observe()
+  if ('error' in marker) throw Error()
+  expect(await reader.verify(marker)).toEqual({ error: 'changed' })
+})
+
+it.each(['same', 'earlier', 'later'])(
+  'binds deletion to the newer of update and completion time on %s',
+  async (relation) => {
+    const { page, deletion, send } = setup()
+    const completed_at = '2024-02-01T00:00:00.123300Z'
+    const completed = await todoistObservation(
+      { ...sample, updated_at: '2024-01-01T00:00:00Z', checked: true, completed_at },
+      'personal',
+      settings,
+      { since: '2024-02-01T00:00:00.000Z', until: '2024-02-02T00:00:00.000Z' },
+    )
+    if (!completed) throw Error()
+    const reader = deletion('one', completed.version)
+    const fraction = relation === 'same' ? '123900' : relation === 'earlier' ? '122999' : '124000'
+    page({ results: [{ ...deleted, event_date: '2024-02-01T00:00:00.' + fraction + 'Z' }], next_cursor: null })
+    page({ results: [], next_cursor: null })
+    const proof = await reader.observe()
+    if (relation === 'later') expect(proof).toHaveProperty('value', 'deleted')
+    else {
+      expect(proof).toEqual({ error: 'changed' })
+      expect(send).toHaveBeenCalledTimes(3)
+    }
+  },
+)
+
+import { todoistTimes } from '../src/todoist-history'
+
+it('retains the exact lookup millisecond when a completed task was later edited', async () => {
+  const completed_at = '2024-02-01T00:00:00.123999Z'
+  const updated_at = '2024-04-01T12:30:00.456Z'
+  const item = await todoistObservation({ ...sample, checked: true, completed_at, updated_at }, 'personal', settings, {
+    since: '2024-02-01T00:00:00.000Z',
+    until: '2024-02-02T00:00:00.000Z',
+  })
+  expect(todoistTimes(item!.version)).toEqual({ observed: Date.parse(updated_at), completed: Date.parse(completed_at) })
+  expect(todoistTimes('t1_2_' + 'f'.repeat(64))).toBeUndefined()
+  expect(todoistTimes((await observe())!.version)).toEqual({ observed: Date.parse(sample.updated_at), completed: null })
 })
