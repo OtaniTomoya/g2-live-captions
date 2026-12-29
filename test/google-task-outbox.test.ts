@@ -121,6 +121,16 @@ it('recovers after interrupted creation without replay', async () => {
   await click(byId('out-next'))
   await ready('out-row-0')
   await click(byId('out-row-0'))
+  const requests = send.mock.calls.length
+  const pending = (await h.db.taskSelections.get('google'))?.pending
+  expect(pending).toBeDefined()
+  h.overlays.confirmAnswers.push(false)
+  await click(byId('out-confirm'))
+  await ready('out-confirm')
+  expect(h.overlays.confirmMessages.at(-1)).toContain('繰り返しのない単独のタスク')
+  expect(send).toHaveBeenCalledTimes(requests)
+  expect(await h.db.taskLinks.count()).toBe(0)
+  expect((await h.db.taskSelections.get('google'))?.pending).toEqual(pending)
   send.mockResolvedValueOnce(response(list)).mockResolvedValueOnce(response({ ...remote, id: 'other' }))
   await click(byId('out-confirm'))
   await vi.waitFor(() => expect(top().textContent).toContain('対応付けました'))

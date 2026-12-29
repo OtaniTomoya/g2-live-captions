@@ -173,7 +173,7 @@ export function TaskOutbox({
       !(await overlays.confirm({
         header: pending ? 'この候補と対応付けますか？' : 'Googleに1件作成しますか？',
         message: pending
-          ? '同じ内容の別のタスクに注意してください。判断できない場合は中止してください。'
+          ? 'Googleで繰り返しのない単独のタスクであることを確認してください。同じ内容の別のタスクと区別できない場合は中止してください。'
           : '表示した件名、期限、完了状態を送ります。同名のリストがある場合は先に名前を変更してください。',
         confirm: pending ? '対応付ける' : '作成する',
         signal,
