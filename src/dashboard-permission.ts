@@ -45,13 +45,17 @@ export async function resetDashboard(
   stillPending?: () => Promise<boolean>,
   persist?: () => Promise<void>,
   expected?: string,
+  orphan = false,
 ) {
   const generation = crypto.randomUUID()
   await native.clear(
     async () => {
       if (stillPending && !(await stillPending())) return false
       await db.transaction('rw', db.dashboard, async () => {
-        if (expected !== undefined) {
+        if (orphan) {
+          const current = await readDashboard(db)
+          if (current?.generation !== expected || (current && current.state !== 'off')) throw Error()
+        } else if (expected !== undefined) {
           const current = await readDashboard(db)
           if (current?.generation !== expected || current.state === 'off') throw Error()
         }
@@ -67,6 +71,7 @@ export async function resetDashboard(
         await db.dashboard.put({ id: 'current', generation: crypto.randomUUID(), state: 'off' })
       })
     },
+    orphan,
   )
 }
 
@@ -86,8 +91,9 @@ export async function recoverDashboard(db: AppDB, native: DashboardStorage, orig
     await revokeDashboard(db, native, value.generation)
     return
   }
-  await native.recover(async () => {
-    const current = await readDashboard(db)
-    return current?.state === 'active' && current.origin === origin
-  })
+  if (!value || value.state === 'off') {
+    await resetDashboard(db, native, undefined, undefined, value?.generation, true)
+    return
+  }
+  await native.recover()
 }

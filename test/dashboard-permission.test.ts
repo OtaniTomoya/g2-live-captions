@@ -130,3 +130,55 @@ it('removes unowned native data after loss of the database', async () => {
   expect(values.get(briefKey)).toBe('')
   expect(values.get(versionKey)).toBe('')
 })
+
+it('blocks approval throughout orphan cleanup and retries on a general build', async () => {
+  const { briefKey, versionKey } = await import('../src/dashboard-package')
+  const values = new Map([
+    [briefKey, '古い本文'],
+    [versionKey, '1'],
+  ])
+  let reject = true
+  let blocked = false
+  const kv = {
+    get: async (k: string) => values.get(k) ?? '',
+    set: async (k: string, v: string) => {
+      if (reject) {
+        if (k === briefKey)
+          blocked = await grant().then(
+            () => false,
+            () => true,
+          )
+        return false
+      }
+      values.set(k, v)
+      return true
+    },
+  }
+  const store = dashboardStorage(kv, kv, kv, undefined)
+  await expect(recoverDashboard(db, store, 'https://example.invalid')).rejects.toThrow()
+  expect(blocked).toBe(true)
+  expect((await readDashboard(db))?.state).toBe('pending')
+  reject = false
+  await recoverDashboard(db, store, undefined)
+  expect((await readDashboard(db))?.state).toBe('off')
+  expect(values.get(briefKey)).toBe('')
+})
+it('retains the cleanup marker when the bridge cannot erase an orphan', async () => {
+  const store = { get: async () => '1', set: async () => false }
+  await expect(
+    recoverDashboard(db, dashboardStorage(store, store, store, undefined), 'https://example.invalid'),
+  ).rejects.toThrow()
+  expect((await readDashboard(db))?.state).toBe('pending')
+})
+it('preserves pending cleanup even if native presence cannot be checked', async () => {
+  const kv = {
+    get: async () => {
+      throw Error()
+    },
+    set: async () => false,
+  }
+  await expect(
+    recoverDashboard(db, dashboardStorage(kv, kv, kv, undefined), 'https://example.invalid'),
+  ).rejects.toThrow()
+  expect((await readDashboard(db))?.state).toBe('pending')
+})
