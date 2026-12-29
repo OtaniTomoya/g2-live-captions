@@ -3,6 +3,7 @@ import { prepareHistory } from './backup-restore'
 import { backupScope } from './backup-scope'
 import { SnapshotError } from './backup-snapshot'
 import type { Settings } from './config'
+import { readDashboard } from './dashboard-permission'
 import type { AppDB } from './db'
 import { BUILTIN_MODES } from './modes'
 import { readPolicy } from './retention'
@@ -55,6 +56,13 @@ export async function restoreDatabase(
           case 'lensPreferences':
           case 'briefPreferences':
             break
+          case 'dashboard': {
+            const grant = await readDashboard(db)
+            if (grant && grant.state !== 'off') unavailable()
+            // Invalidate any consent prompt opened before the restored tasks appeared.
+            await db.dashboard.put({ id: 'current', state: 'off', generation: crypto.randomUUID() })
+            break
+          }
           case 'retention': {
             const policy = await readPolicy(db)
             if (policy?.pending.length || policy?.revision !== retention?.revision || policy?.days !== retention?.days)

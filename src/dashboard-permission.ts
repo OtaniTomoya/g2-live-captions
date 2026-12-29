@@ -1,0 +1,93 @@
+import { z } from 'zod'
+import type { DashboardStorage } from './dashboard-storage'
+import type { AppDB } from './db'
+
+const core = { id: z.literal('current'), generation: z.uuid() }
+const row = z.discriminatedUnion('state', [
+  z.strictObject({ ...core, state: z.literal('active'), origin: z.string(), tasks: z.boolean(), recap: z.boolean() }),
+  z.strictObject({ ...core, state: z.literal(['pending', 'off']) }),
+])
+export type DashboardPermission = z.infer<typeof row>
+export async function readDashboard(db: AppDB) {
+  const value = await db.dashboard.get('current')
+  return value === undefined ? undefined : row.parse(value)
+}
+export async function allowDashboard(
+  db: AppDB,
+  expected: string | undefined,
+  origin: string,
+  tasks: boolean,
+  recap: boolean,
+  active: () => boolean,
+) {
+  if (!tasks && !recap) throw Error()
+  const grant = { id: 'current', state: 'active', generation: crypto.randomUUID(), origin, tasks, recap } as const
+  await db.transaction('rw', db.dashboard, db.deletion, async () => {
+    const existing = await readDashboard(db)
+    if (
+      existing?.generation !== expected ||
+      (existing && existing.state !== 'off') ||
+      (await db.deletion.count()) ||
+      !active()
+    )
+      throw Error()
+    await db.dashboard.put(grant)
+    if (!active()) throw Error()
+  })
+  return grant
+}
+export async function revokeDashboard(db: AppDB, native: DashboardStorage, expected: string) {
+  return resetDashboard(db, native, undefined, undefined, expected)
+}
+export async function resetDashboard(
+  db: AppDB,
+  native: DashboardStorage,
+  stillPending?: () => Promise<boolean>,
+  persist?: () => Promise<void>,
+  expected?: string,
+) {
+  const generation = crypto.randomUUID()
+  await native.clear(
+    async () => {
+      if (stillPending && !(await stillPending())) return false
+      await db.transaction('rw', db.dashboard, async () => {
+        if (expected !== undefined) {
+          const current = await readDashboard(db)
+          if (current?.generation !== expected || current.state === 'off') throw Error()
+        }
+        await db.dashboard.put({ id: 'current', generation, state: 'pending' })
+      })
+      return true
+    },
+    async () => {
+      await persist?.()
+      await db.transaction('rw', db.dashboard, async () => {
+        const current = await readDashboard(db)
+        if (current?.generation !== generation || current.state !== 'pending') throw Error()
+        await db.dashboard.put({ id: 'current', generation: crypto.randomUUID(), state: 'off' })
+      })
+    },
+  )
+}
+
+/** Run on startup including when a replacement build does not have a widget. */
+export async function recoverDashboard(db: AppDB, native: DashboardStorage, origin: string | undefined) {
+  const stored = await db.dashboard.get('current')
+  const parsed = row.safeParse(stored)
+  if (stored && !parsed.success) {
+    await resetDashboard(db, native, async () => {
+      const current = await db.dashboard.get('current')
+      return !!current && !row.safeParse(current).success
+    })
+    return
+  }
+  const value = parsed.data
+  if (value && (value.state === 'pending' || (value.state === 'active' && value.origin !== origin))) {
+    await revokeDashboard(db, native, value.generation)
+    return
+  }
+  await native.recover(async () => {
+    const current = await readDashboard(db)
+    return current?.state === 'active' && current.origin === origin
+  })
+}

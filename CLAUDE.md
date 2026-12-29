@@ -294,3 +294,4 @@ module.
 - §270 src/caldav-evidence.ts verifies deletion receipts from worker/caldav/caldav-journal.ts. See test/caldav-{evidence,journal,removals}.test.ts.
 - §271 src/dashboard-package.ts emits optional Widget JSON from vite.config.ts. src/dashboard.ts builds a bounded Japanese brief. worker/dashboard returns static text only.
 - §272 src/dashboard-storage.ts serializes verified native writes, interruption recovery and clearing. See src/main.ts and src/ui/store.ts for startup and reset.
+- §273 src/dashboard-permission.ts owns the Dashboard grant and cleanup generation in Dexie v38. Backup restore requires the widget off and invalidates existing prompts.

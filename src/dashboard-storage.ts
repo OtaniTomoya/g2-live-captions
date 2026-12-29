@@ -42,8 +42,11 @@ export function dashboardStorage(
       await put(brief, briefKey, '')
     }
   }
-  async function recover() {
-    if ((await marker.get(dirtyKey)) || (!locks && ((await version.get(versionKey)) || (await brief.get(briefKey)))))
+  async function recover(owned?: () => Promise<boolean>) {
+    if (
+      (await marker.get(dirtyKey)) ||
+      ((!locks || (owned && !(await owned()))) && ((await version.get(versionKey)) || (await brief.get(briefKey))))
+    )
       await erase()
   }
   return {
@@ -57,7 +60,7 @@ export function dashboardStorage(
         }
         await afterClear?.()
       }),
-    recover: () => cleanup(recover),
+    recover: (owned?: () => Promise<boolean>) => cleanup(() => recover(owned)),
     publish: async (snapshot: () => Promise<string>) => {
       if (!locks) throw Error('この端末ではダッシュボードを更新できません')
       await locks.request(lock, async () => {

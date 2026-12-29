@@ -1070,7 +1070,7 @@ it('§251 keeps revoked Todoist credentials out of a stale settings write after 
   }
 })
 
-it.each(['privacy', 'delete', 'interrupted', 'unsupported', 'stale'] as const)(
+it.each(['privacy', 'delete', 'interrupted', 'unsupported', 'stale', 'downgrade'] as const)(
   'isolates widget writes and retries cleanup on %s',
   async (reason) => {
     const { DASHBOARD_ORIGINS } = await import('../src/providers')
@@ -1078,7 +1078,15 @@ it.each(['privacy', 'delete', 'interrupted', 'unsupported', 'stale'] as const)(
     const { dirtyKey, dashboardWarning } = await import('../src/dashboard-storage')
     const site = 'https://dashboard.example.invalid'
     const sites = DASHBOARD_ORIGINS as Set<string>
-    sites.add(site)
+    if (reason !== 'downgrade') sites.add(site)
+    vi.stubGlobal('origin', 'https://app.example.invalid')
+    const generation = crypto.randomUUID()
+    const prior = new AppDB()
+    try {
+      await prior.dashboard.put({ id: 'current', state: 'active', origin: site, generation, tasks: true, recap: false })
+    } finally {
+      prior.close()
+    }
     try {
       const { bridge } = fixture()
       const values = new Map([
@@ -1135,7 +1143,7 @@ it.each(['privacy', 'delete', 'interrupted', 'unsupported', 'stale'] as const)(
         expect(bridge.setLocalStorage).not.toHaveBeenCalled()
         return
       }
-      if (reason === 'interrupted' || reason === 'unsupported') {
+      if (reason === 'interrupted' || reason === 'unsupported' || reason === 'downgrade') {
         await shows(dashboardWarning)
         expect(mounted).not.toHaveBeenCalled()
         fail = false
@@ -1155,6 +1163,11 @@ it.each(['privacy', 'delete', 'interrupted', 'unsupported', 'stale'] as const)(
         expect(JSON.parse(values.get(SETTINGS_STORAGE_KEY)!).privateMode).toBe(true)
         expect(protectedWrite).toBe(true)
       } else expect(values.get(SETTINGS_STORAGE_KEY)).toBe('{"onboarded":true}')
+      if (reason !== 'interrupted') {
+        const value = await store.db.dashboard.get('current')
+        expect(value?.state).toBe('off')
+        expect(value?.generation).not.toBe(generation)
+      }
       for (const k of [briefKey, versionKey, dirtyKey]) expect(values.get(k)).toBe('')
     } finally {
       sites.delete(site)
