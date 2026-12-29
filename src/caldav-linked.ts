@@ -1,8 +1,8 @@
-import { caldavTasks, changeLinkedTodo, selectedCaldavName } from './caldav-discovery'
+import { caldavTasks, changeLinkedTodo, deletedTodo, selectedCaldavName } from './caldav-discovery'
 import type { AppDB } from './db'
 import { caldavAccount } from './personal-task-account'
 import { reviewChoice } from './task-choice'
-import { reserveLinkedWrite, resolveLinkedWrite, type Selection } from './task-links'
+import { commitIncoming, reserveLinkedWrite, resolveLinkedWrite, type Selection } from './task-links'
 import { compareLinkedTask, taskObservation, validSharedTask } from './task-sync'
 import { TaskExpired } from './tasks'
 
@@ -171,5 +171,59 @@ export async function linkedCalDAV(db: AppDB, context: Context, target: Selectio
       remove: remove ? () => send('deleted') : undefined,
     }
   }
-  return { expected, value, load, pending, abandon: pending ? () => finish(pending.id, 'abandon') : undefined }
+  const deletion = async () => {
+    if (
+      (pending && pending.result !== 'deleted') ||
+      compareLinkedTask(value, 'deleted', link.baseline, settings, expected.revision === link.revision).kind !==
+        'deleteLocal'
+    )
+      throw new TaskExpired()
+    const evidence = await deletedTodo(await check(pending?.id), link.remote, link.version)
+    return {
+      name: evidence.name,
+      apply: async () => {
+        await check(pending?.id)
+        await evidence.confirm()
+        if (pending) return finish(pending.id, { remote: link.remote, deleted: true })
+        await check()
+        await db.transaction(
+          'rw',
+          [
+            db.caldavEpoch,
+            db.taskSelections,
+            db.taskLinks,
+            db.tasks,
+            db.deletion,
+            db.minutes,
+            db.sessions,
+            db.retention,
+          ],
+          async () => {
+            if (!(await caldavAccount.current(db, selection.account))) throw new TaskExpired()
+            await commitIncoming(
+              db,
+              {
+                kind: 'deleteLocal',
+                expected,
+                selection,
+                stamp: link.stamp,
+                remote: link.remote,
+                version: link.version,
+              },
+              settings,
+              active,
+            )
+          },
+        )
+      },
+    }
+  }
+  return {
+    expected,
+    value,
+    load,
+    deletion,
+    pending,
+    abandon: pending ? () => finish(pending.id, 'abandon') : undefined,
+  }
 }

@@ -1391,3 +1391,8 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 ### §269 CalDAV linked operations
 - Compare, edit the title, change and clear a date, complete and reopen a synthetic VTODO. Check preservation of server-only fields and use of the exact strong If-Match. Confirm a stale version fails and non-overlapping changes merge only after approval.
 - Cancel deletion, then use a separate unchanged test item for confirmed deletion. Check 204, 404, 412, permission loss and a late local edit. Verify no replay after interruption. Confirm local cleanup alone sends no DELETE.
+
+### §270 CalDAV の削除記録
+
+- 専用サーバーのテスト用リストで取り込んだタスクをサーバーで削除。削除記録の確認で件名・リスト・期限・分類を確認し、キャンセル後は残り、承認後に端末側だけ消える。削除の応答を破棄した場合も同じ手順で照合し、DELETE の再送がないことを確認。
+- 拡張なし、サーバー再起動、別の版、同じリストへの再作成、承認中の端末編集や権限喪失では消えない。未確認操作を解除してもサーバーには書き込まない。

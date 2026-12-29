@@ -61,6 +61,35 @@ export function CaldavLinked({ generation, close }: { generation: string; close:
     const result = await action.load()
     if (active()) show({ link, action, result })
   }
+  async function deletion(link: TaskLink) {
+    const action = await select(link)
+    const evidence = await action.deletion()
+    const { expected, value } = action
+    if (
+      !active() ||
+      !(await overlays.confirm({
+        signal,
+        header: 'サーバーの削除を端末に反映しますか？',
+        message: [
+          settings.caldav?.origin,
+          evidence.name,
+          value.title,
+          value.done ? '完了済み' : '未完了',
+          value.due ?? '期限なし',
+          expected.category,
+          expected.urgent ? '緊急' : '通常',
+          new Date(expected.createdAt).toLocaleString('ja-JP'),
+          expected.imported ? '取り込み' : expected.sessionId ? '会話から作成' : '手入力',
+          '削除記録を確認しました。端末から削除します。元には戻せません。',
+        ].join('\n'),
+        confirm: '端末から削除',
+        destructive: true,
+      }))
+    )
+      return
+    await evidence.apply()
+    if (active()) say('削除を端末に反映しました。')
+  }
   async function abandon(link: TaskLink, label: string) {
     if (
       !link.write ||
@@ -232,6 +261,15 @@ export function CaldavLinked({ generation, close }: { generation: string; close:
                 {!changed && link.write?.result !== 'deleted' && (
                   <ion-button disabled={busy} data-testid={'dav-compare-' + i} onClick={() => run(() => inspect(link))}>
                     {link.write ? '結果を照合' : '比較する'}
+                  </ion-button>
+                )}
+                {!changed && row.revision === link.revision && (!link.write || link.write.result === 'deleted') && (
+                  <ion-button
+                    disabled={busy}
+                    data-testid={'dav-evidence-' + i}
+                    onClick={() => run(() => deletion(link))}
+                  >
+                    削除記録を確認
                   </ion-button>
                 )}
                 {release(task.title)}

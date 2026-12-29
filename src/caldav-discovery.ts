@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { createTodo, readTodo, updateTodo } from './caldav-content'
+import { deletionEvent } from './caldav-evidence'
 import { listProperties, memberName, strongTag, taskCollections, taskQuery, taskResources } from './caldav-lists'
 import { caldavPassword, containsStoredKey, type Settings } from './config'
 import { abortable } from './llm/client'
@@ -20,6 +21,7 @@ type Source = {
 type Request =
   | { method: 'PROPFIND' }
   | { method: 'REPORT' }
+  | { method: 'RECEIPTS' }
   | { method: 'GET'; member: string; etag: string | null }
   | { method: 'DELETE'; member: string; etag: string; dispatch: () => void }
   | { method: 'PUT'; member: string; etag?: string; dispatch: () => void; take: () => Promise<string> }
@@ -40,6 +42,8 @@ async function request(
       return { error: 'unsafe' as const }
     const home = new URL('/tasks/', origin)
     const collection = new URL(home.href + (selected === undefined ? '' : selected + '/'))
+    const receipts = operation.method === 'RECEIPTS'
+    if (receipts && !selected) throw Error()
     const get = operation.method === 'GET'
     const put = operation.method === 'PUT'
     const remove = operation.method === 'DELETE'
@@ -47,7 +51,7 @@ async function request(
       return { error: 'unsafe' as const }
     if ('etag' in operation && operation.etag != null && (!strongTag.test(operation.etag) || hidden(operation.etag)))
       return { error: 'unsafe' as const }
-    const url = collection.href + ('member' in operation ? operation.member : '')
+    const url = collection.href + (receipts ? '.deleted.json' : 'member' in operation ? operation.member : '')
     if (hidden(url) || !(await current()) || !live()) return { error: 'cancelled' as const }
     const payload = put
       ? await abortable(operation.take(), deadline)
@@ -58,8 +62,8 @@ async function request(
     if (put || remove) operation.dispatch()
     const response = await abortable(
       fetch(url, {
-        method: operation.method,
-        ...(get || remove ? {} : { body: payload }),
+        method: receipts ? 'GET' : operation.method,
+        ...(receipts || get || remove ? {} : { body: payload }),
         signal: deadline,
         credentials: 'omit',
         cache: 'no-store',
@@ -67,21 +71,23 @@ async function request(
         referrerPolicy: 'no-referrer',
         headers: {
           Authorization: 'Basic ' + encoded,
-          ...(remove
-            ? { 'If-Match': operation.etag }
-            : put
-              ? {
-                  'Content-Type': 'text/calendar; charset=utf-8',
-                  ...(operation.etag ? { 'If-Match': operation.etag } : { 'If-None-Match': '*' }),
-                }
-              : get
-                ? operation.etag
-                  ? { 'If-Match': operation.etag }
-                  : {}
-                : {
-                    Depth: selected === undefined || operation.method === 'REPORT' ? '1' : '0',
-                    'Content-Type': 'application/xml; charset=utf-8',
-                  }),
+          ...(receipts
+            ? { Accept: 'application/json' }
+            : remove
+              ? { 'If-Match': operation.etag }
+              : put
+                ? {
+                    'Content-Type': 'text/calendar; charset=utf-8',
+                    ...(operation.etag ? { 'If-Match': operation.etag } : { 'If-None-Match': '*' }),
+                  }
+                : get
+                  ? operation.etag
+                    ? { 'If-Match': operation.etag }
+                    : {}
+                  : {
+                      Depth: selected === undefined || operation.method === 'REPORT' ? '1' : '0',
+                      'Content-Type': 'application/xml; charset=utf-8',
+                    }),
         },
       }),
       deadline,
@@ -107,22 +113,30 @@ async function request(
     if (
       !live() ||
       response.redirected ||
-      (get
+      (receipts
         ? response.status !== 200 ||
-          !validTag ||
-          (operation.etag !== null && tag !== operation.etag) ||
-          !/^text\/calendar(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(
+          !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(
             response.headers.get('Content-Type') ?? '',
           )
-        : response.status !== 207 ||
-          !/^(application|text)\/xml(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(
-            response.headers.get('Content-Type') ?? '',
-          ))
+        : get
+          ? response.status !== 200 ||
+            !validTag ||
+            (operation.etag !== null && tag !== operation.etag) ||
+            !/^text\/calendar(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(
+              response.headers.get('Content-Type') ?? '',
+            )
+          : response.status !== 207 ||
+            !/^(application|text)\/xml(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(
+              response.headers.get('Content-Type') ?? '',
+            ))
     ) {
       void response.body?.cancel().catch(() => {})
       return { error: response.status === 401 || response.status === 403 ? ('access' as const) : ('failed' as const) }
     }
-    const bytes = await abortable(limitedBody(response, deadline, get ? 65536 : undefined).arrayBuffer(), deadline)
+    const bytes = await abortable(
+      limitedBody(response, deadline, receipts ? 32768 : get ? 65536 : undefined).arrayBuffer(),
+      deadline,
+    )
     if (!(await current()) || !live()) return { error: 'cancelled' as const }
     const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     return { xml, tag, home, collection, hidden, current, live }
@@ -354,4 +368,29 @@ export async function changeLinkedTodo(
   const verified = readTodo(after.xml, context.settings)
   if (!verified || verified.uid !== uid || JSON.stringify(verified.value) !== JSON.stringify(value)) throw Error()
   return { remote: observed.remote, version: await digest(after.tag), value }
+}
+
+export async function deletedTodo(context: ReadSource, remote: string, version: string) {
+  const review = structuredClone(context.review)
+  const source = accountSource(context, review)
+  const list = review.list
+  if (!list) throw Error()
+  const verify = async () => {
+    const batch = await caldavTasks({ ...context, review })
+    if (!batch.items || batch.skipped !== 0 || batch.items.some((row) => row.remote === remote)) throw Error()
+    const name = await selectedCaldavName({ ...context, review })
+    const result = await request(source, list, { method: 'RECEIPTS' })
+    if (result.error) throw Error()
+    const event = deletionEvent(JSON.parse(result.xml), list, remote, version)
+    if (!event || !result.live()) throw Error()
+    return { name, event }
+  }
+  const initial = await verify()
+  return {
+    name: initial.name,
+    confirm: async () => {
+      const next = await verify()
+      if (next.event !== initial.event || next.name !== initial.name) throw Error()
+    },
+  }
 }
