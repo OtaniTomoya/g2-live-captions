@@ -63,6 +63,7 @@ it.each([
   'delete-lost',
   'delete-404',
   'delete-202',
+  'delete-rename',
 ])('conditional changes %s', async (mode) => {
   const { settings, review, send, controller, verify } = setup()
   const initial = mode === 'reopen' ? source.replace('SUMMARY:確認', 'SUMMARY:確認\r\nSTATUS:COMPLETED') : source
@@ -81,6 +82,14 @@ it.each([
     .mockResolvedValueOnce(collection())
     .mockResolvedValueOnce(
       body(mode === 'uid' ? initial.replace('UID:abc', 'UID:xyz') : initial, mode === 'version' ? '"v2"' : '"v1"'),
+    )
+    .mockResolvedValueOnce(
+      mode === 'delete-rename'
+        ? new Response((await collection().text()).replace('仕事', '変更'), {
+            status: 207,
+            headers: { 'Content-Type': 'application/xml' },
+          })
+        : collection(),
     )
     .mockImplementationOnce(async (_, init) => {
       raw = String(init?.body)
@@ -111,7 +120,7 @@ it.each([
   } else await expect(result).rejects.toThrow()
   const writes = send.mock.calls.filter((c) => ['PUT', 'DELETE'].includes(c[1]?.method ?? ''))
   expect(dispatch).toHaveBeenCalledTimes(writes.length)
-  if (['missing', 'moved', 'uid', 'version', 'duplicate'].includes(mode)) {
+  if (['missing', 'moved', 'uid', 'version', 'duplicate', 'delete-rename'].includes(mode)) {
     expect(writes).toHaveLength(0)
     expect(take).not.toHaveBeenCalled()
   } else {
@@ -206,6 +215,7 @@ it.each([
       .mockResolvedValueOnce(xml(entry('a', raw)))
       .mockResolvedValueOnce(collection())
       .mockResolvedValueOnce(body(raw))
+      .mockResolvedValueOnce(collection())
       .mockImplementationOnce(async (_, init) => {
         sent = String(init?.body)
         if (mode.endsWith('DuringEdit'))
@@ -235,6 +245,12 @@ it.each([
       expect(!!link?.write).toBe(['lost', 'deleted404', 'abandon'].includes(mode))
       expect(await db.tasks.count()).toBe(1)
       if (mode === 'lost') {
+        send
+          .mockResolvedValueOnce(collection())
+          .mockResolvedValueOnce(collection())
+          .mockResolvedValueOnce(xml(entry('a', sent)))
+        await expect((await fresh()).load()).rejects.toThrow()
+        expect((await db.taskLinks.get(row.id))?.write).toBeDefined()
         send
           .mockResolvedValueOnce(collection())
           .mockResolvedValueOnce(collection())

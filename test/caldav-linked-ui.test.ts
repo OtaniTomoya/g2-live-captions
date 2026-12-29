@@ -75,6 +75,7 @@ it.each(['update', 'delete', 'deleteCancel', 'delete404', 'lost', 'local', 'back
       .mockResolvedValueOnce(xml(entry()))
       .mockResolvedValueOnce(collection())
       .mockResolvedValueOnce(body())
+      .mockResolvedValueOnce(collection())
       .mockImplementationOnce(async (_, init) => {
         raw = String(init?.body)
         if (mode === 'lost') throw Error()
@@ -104,14 +105,26 @@ it.each(['update', 'delete', 'deleteCancel', 'delete404', 'lost', 'local', 'back
       expect(send).toHaveBeenCalledTimes(3)
       return
     }
-    await vi.waitFor(() =>
-      expect(top().textContent).toContain(
-        mode === 'delete' ? '両方から削除しました' : mode === 'update' ? '変更結果を確認しました' : '照合できません',
-      ),
+    await vi.waitFor(
+      () =>
+        expect(top().textContent).toContain(
+          mode === 'delete' ? '両方から削除しました' : mode === 'update' ? '変更結果を確認しました' : '照合できません',
+        ),
+      { timeout: 4000 },
     )
     expect(await db.tasks.count()).toBe(mode === 'delete' ? 0 : 1)
     if (mode === 'local') expect(send).toHaveBeenCalledTimes(3)
     if (mode === 'delete404' || mode === 'lost') expect((await db.taskLinks.get(local.id))?.write).toBeDefined()
+    if (mode === 'lost') {
+      await db.tasks.update(local.id, { revision: 3, urgent: false })
+      await vi.waitFor(() => expect(top().textContent).toContain('端末で編集'))
+      expect(top().querySelector('[data-testid=dav-compare-0]')).toBeNull()
+      await db.tasks.update(local.id, { revision: 4, status: 'dismissed' })
+      await vi.waitFor(() => expect(top().textContent).toContain('未確認の操作'))
+      await click(byId('dav-release-0'))
+      await vi.waitFor(async () => expect((await db.taskLinks.get(local.id))?.write).toBeUndefined())
+      expect(overlays.confirmMessages.at(-1)).not.toContain('端末編集')
+    }
     if (mode === 'update') expect(raw).toContain('SUMMARY:端末編集')
   },
 )

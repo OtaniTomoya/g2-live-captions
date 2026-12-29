@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { linkedCalDAV } from '../caldav-linked'
+import { clearCaldavWrite, linkedCalDAV } from '../caldav-linked'
 import type { TaskLink } from '../task-links'
 import { taskObservation, validSharedTask } from '../task-sync'
 import { Hint } from './common'
@@ -61,22 +61,27 @@ export function CaldavLinked({ generation, close }: { generation: string; close:
     const result = await action.load()
     if (active()) show({ link, action, result })
   }
-  async function abandon(link: TaskLink) {
-    const action = await select(link)
+  async function abandon(link: TaskLink, label: string) {
     if (
-      !action.abandon ||
+      !link.write ||
       !(await overlays.confirm({
         signal,
         header: '未確認の記録を解除しますか？',
         message:
-          action.value.title +
+          label +
           '\nサーバー側で操作済みの可能性があります。解除しても元には戻りません。先にサーバーで確認してください。',
         confirm: '記録を解除',
         destructive: true,
       }))
     )
       return
-    await action.abandon()
+    await clearCaldavWrite(
+      db,
+      { settings, active, signal, verify: store.verifyCaldav },
+      generation,
+      link.local,
+      link.write.id,
+    )
     if (active()) say('未確認の記録を解除しました。')
   }
   async function confirm(page: Preview, remove: boolean) {
@@ -181,13 +186,33 @@ export function CaldavLinked({ generation, close }: { generation: string; close:
           {value?.length === 0 && <Hint>連携済みのタスクはありません。</Hint>}
           {value?.map(({ link, row }, i) => {
             const task = taskObservation(row)
+            const release = (label: string) =>
+              link.write && (
+                <ion-button
+                  data-testid={'dav-release-' + i}
+                  disabled={busy}
+                  color="danger"
+                  onClick={() => run(() => abandon(link, label))}
+                >
+                  未確認の記録を解除
+                </ion-button>
+              )
             if (
               !row ||
               typeof task === 'string' ||
               !validSharedTask(task, settings) ||
               !validSharedTask(link.baseline, settings)
             )
-              return <Hint key={link.local}>この項目は表示できません。</Hint>
+              return (
+                <div key={link.local}>
+                  <Hint>
+                    項目 {i + 1} の内容は表示できません。
+                    {link.write && '未確認の操作があります。サーバーで確認してください。'}
+                  </Hint>
+                  {release('内容を表示できない項目 ' + (i + 1))}
+                </div>
+              )
+            const changed = link.write && link.write.revision !== row.revision
             return (
               <div key={link.local}>
                 <ion-item>
@@ -203,16 +228,13 @@ export function CaldavLinked({ generation, close }: { generation: string; close:
                       : '変更結果が未確認です。'}
                   </Hint>
                 )}
-                {link.write?.result !== 'deleted' && (
+                {changed && <Hint>端末で編集されたため照合できません。サーバーで確認してください。</Hint>}
+                {!changed && link.write?.result !== 'deleted' && (
                   <ion-button disabled={busy} data-testid={'dav-compare-' + i} onClick={() => run(() => inspect(link))}>
                     {link.write ? '結果を照合' : '比較する'}
                   </ion-button>
                 )}
-                {link.write && (
-                  <ion-button disabled={busy} color="danger" onClick={() => run(() => abandon(link))}>
-                    未確認の記録を解除
-                  </ion-button>
-                )}
+                {release(task.title)}
               </div>
             )
           })}

@@ -149,9 +149,10 @@ export function ActionControls({ minute, task }: { minute?: MinuteRow | undefine
                 !(await overlays.confirm({
                   header: 'やることを削除',
                   message:
-                    task.minuteId !== undefined
+                    (task.minuteId !== undefined
                       ? '一覧から削除します。議事録の原文と完了・対象外の状態は残ります。編集した内容と期限は失われます。'
-                      : 'このやることを削除します。元に戻せません。',
+                      : 'このやることを削除します。元に戻せません。') +
+                    '連携中の場合は未確認の操作記録も消えます。サーバーへの操作は取り消されません。',
                   confirm: '削除',
                   destructive: true,
                 }))

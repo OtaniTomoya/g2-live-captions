@@ -6,6 +6,29 @@ import { reserveLinkedWrite, resolveLinkedWrite, type Selection } from './task-l
 import { compareLinkedTask, taskObservation, validSharedTask } from './task-sync'
 import { TaskExpired } from './tasks'
 
+export async function clearCaldavWrite(db: AppDB, context: Context, generation: string, local: string, id: string) {
+  const { settings, active, verify, signal } = context
+  const current = () => active() && !signal.aborted && !settings.privateMode
+  const account = settings.caldav?.generation
+  if (!account || !current() || !(await verify(settings, await reviewChoice(db, account, 'caldav'))))
+    throw new TaskExpired()
+  await db.transaction(
+    'rw',
+    [db.caldavEpoch, db.taskSelections, db.taskLinks, db.tasks, db.deletion, db.minutes, db.sessions, db.retention],
+    async () => {
+      const target = await db.taskSelections.get('caldav')
+      if (
+        !target ||
+        target.account !== account ||
+        target.generation !== generation ||
+        !(await caldavAccount.current(db, account)) ||
+        (await db.deletion.count())
+      )
+        throw new TaskExpired()
+      await resolveLinkedWrite(db, target, local, id, 'abandon', { settings, active: current })
+    },
+  )
+}
 type Context = Omit<Parameters<typeof caldavTasks>[0], 'review'>
 export async function linkedCalDAV(db: AppDB, context: Context, target: Selection, local: string) {
   const selection = structuredClone(target)
@@ -63,6 +86,7 @@ export async function linkedCalDAV(db: AppDB, context: Context, target: Selectio
   }
   const pending = link.write
   const load = async () => {
+    if (pending && (pending.result === 'deleted' || pending.revision !== expected.revision)) throw new TaskExpired()
     const source = await check(pending?.id)
     const name = await selectedCaldavName(source)
     const batch = await caldavTasks(source)
@@ -72,8 +96,8 @@ export async function linkedCalDAV(db: AppDB, context: Context, target: Selectio
     const observed = { remote, version, value: incoming }
     if (pending) {
       if (
-        pending.result === 'deleted' ||
-        pending.revision !== expected.revision ||
+        !pending.priorVersion ||
+        pending.priorVersion === version ||
         compareLinkedTask(incoming, pending.result, undefined, settings).kind !== 'same'
       )
         throw new TaskExpired()

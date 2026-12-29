@@ -266,7 +266,7 @@ async function taskForDispatch(db: AppDB, target: Selection, id: string, owner: 
   })
 }
 
-type LinkedWrite = { id: string; revision: number; result: SharedTask | 'deleted' }
+type LinkedWrite = { priorVersion?: string; id: string; revision: number; result: SharedTask | 'deleted' }
 type Approval = Bound & Resolution & { selection: Selection; approved: SharedTask | 'deleted' }
 function agrees(a: SharedTask, b: SharedTask, settings: Settings) {
   return compareLinkedTask(a, b, undefined, settings).kind === 'same'
@@ -316,6 +316,7 @@ export async function reserveLinkedWrite(db: AppDB, review: Approval, owner: Own
   const write: LinkedWrite = {
     id: crypto.randomUUID(),
     revision: approval.expected.revision,
+    ...(approval.selection.service === 'caldav' ? { priorVersion: approval.version } : {}),
     result: approval.approved,
   }
   await db.transaction('rw', tables, async () => {

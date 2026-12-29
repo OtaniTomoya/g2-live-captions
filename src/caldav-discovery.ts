@@ -335,6 +335,7 @@ export async function changeLinkedTodo(
   if (before.error) throw Error()
   const parsed = readTodo(before.xml, context.settings)
   if (!parsed || parsed.uid !== uid || JSON.stringify(parsed.value) !== JSON.stringify(observed.value)) throw Error()
+  await check()
   const plan = await take()
   if (plan.remote !== observed.remote || plan.version !== observed.version) throw Error()
   if (plan.kind === 'delete') {
