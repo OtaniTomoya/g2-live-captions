@@ -115,7 +115,7 @@ it('drops the page if the persisted connection expires during discovery', async 
     return lists([entry])
   })
   await click(byId('lists-load'))
-  await vi.waitFor(() => expect(top().textContent).toContain('処理できませんでした'))
+  await vi.waitFor(() => expect(top().textContent).toContain('接続が無効になりました'))
   expect(top().textContent).not.toContain(entry.title)
 })
 it('makes no further requests after an authorization failure until manual retry', async () => {
@@ -190,4 +190,58 @@ it('isolates list titles from numbering and preserves whitespace and literal mar
   const label = byId('list-1').querySelector('bdi')
   expect(label?.textContent).toBe(title)
   expect(label?.children).toHaveLength(0)
+})
+it.each(['select', 'clear'])('dismisses an unfinished %s confirmation on page hide', async (action) => {
+  const h = await openPicker()
+  if (action === 'clear') {
+    await h.db.taskSelections.put({
+      service: 'google',
+      account: record.generation,
+      list: 'one',
+      generation: crypto.randomUUID(),
+      importStamp: crypto.randomUUID(),
+    })
+    await waitForButton('lists-clear')
+  } else {
+    send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(lists([entry]))
+    await click(byId('lists-load'))
+    await waitForButton('list-1')
+  }
+  const confirm = vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(
+    ({ signal }) =>
+      new Promise((resolve) => {
+        signal?.addEventListener('abort', () => resolve(false), { once: true })
+      }),
+  )
+  await click(byId(action === 'clear' ? 'lists-clear' : 'list-1'))
+  expect(confirm).toHaveBeenCalledOnce()
+  window.dispatchEvent(new Event('pagehide'))
+  await settle()
+  expect(confirm.mock.calls[0]?.[0].signal?.aborted).toBe(true)
+  expect(await h.db.taskSelections.count()).toBe(action === 'clear' ? 1 : 0)
+})
+it.each(['pending', 'visible'])('invalidates a %s page on revocation with unchanged settings', async (state) => {
+  const h = await openPicker()
+  let release!: (r: Response) => void
+  send.mockResolvedValueOnce(response(token)).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = resolve
+      }),
+  )
+  await click(byId('lists-load'))
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+  if (state === 'visible') {
+    release(lists([entry], 'next'))
+    await waitForButton('lists-next')
+  }
+  await h.db.googleTasksEpoch.put({ id: 'current', revision: null })
+  await vi.waitFor(() => expect(top().querySelector('[data-testid="lists-load"]')).toBeNull())
+  expect(top().textContent).not.toContain(entry.title)
+  if (state === 'pending') {
+    expect(send.mock.calls[1]![1]?.signal?.aborted).toBe(true)
+    release(lists([entry]))
+    await settle()
+    expect(top().textContent).not.toContain(entry.title)
+  }
 })

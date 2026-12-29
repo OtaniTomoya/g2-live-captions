@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { googleTasksClient } from '../calendar-connection'
+import { googleTaskAccountCurrent } from '../google-task-account'
 import { type ChoiceReview, commitChoice, reviewChoice } from '../google-task-choice'
 import { googleTaskLists } from '../google-task-lists'
 import { Hint } from './common'
@@ -19,13 +20,18 @@ const errors = {
 }
 export function GoogleTaskPicker({ account }: { account: string }) {
   const { store } = useEnv()
-  const { value, notice } = useRecords(() => reviewChoice(store.db, account), undefined, true)
+  const { value, notice } = useRecords(
+    async () => ((await googleTaskAccountCurrent(store.db, account)) ? reviewChoice(store.db, account) : null),
+    undefined,
+    true,
+  )
   const [open, set] = useState(false)
   const [message, say] = useState('')
   return (
     <ion-list inset>
       <ion-list-header>同期先のリスト</ion-list-header>
       {notice}
+      {value === null && <Hint>接続が無効になりました。連携を解除してから再度連携してください。</Hint>}
       {value && (
         <>
           <Hint>{value.list ? '選択済みです。一覧を取得すると現在のリストを確認できます。' : '未選択です。'}</Hint>
@@ -52,7 +58,7 @@ export function GoogleTaskPicker({ account }: { account: string }) {
           )}
         </>
       )}
-      {message && <Hint>{message}</Hint>}
+      {value && message && <Hint>{message}</Hint>}
     </ion-list>
   )
 }
@@ -131,6 +137,7 @@ function Picker({ review, close, done }: { review: ChoiceReview; close: () => vo
         message: warning,
         confirm: item ? '選択する' : '解除する',
         destructive: !!review.list,
+        signal,
       })) ||
       !current()
     )
