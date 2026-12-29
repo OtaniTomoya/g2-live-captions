@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
 import { afterEach, expect, it, vi } from 'vitest'
-import { briefKey } from '../src/dashboard-package'
+import { briefKey, versionKey } from '../src/dashboard-package'
 import { dashboardStorage } from '../src/dashboard-storage'
 import { DASHBOARD_ORIGINS } from '../src/providers'
 import { $, byText, click, harness, ion, memStore, top } from './helpers/ui'
@@ -124,4 +124,20 @@ it('does not restart on unrelated settings notifications between pagehide and pa
     stop()
   }
   notify = () => {}
+})
+it('keeps an authorized refresh alive across phone navigation', async () => {
+  const h = await setup()
+  await click(byText('表示内容を確認して許可'))
+  await vi.waitFor(() => expect(top().textContent).toContain('オン'))
+  h.local.data[briefKey] = '古い表示'
+  const set = h.local.set.bind(h.local)
+  vi.spyOn(h.local, 'set').mockImplementation(async (key, value, opts) => {
+    const ok = await set(key, value, opts)
+    if (key === versionKey && value === '') h.env.nav.selectTab('today')
+    return ok
+  })
+  await click(byText('今すぐ更新'))
+  await vi.waitFor(() => expect(h.env.nav.current()).toBe('today'))
+  await vi.waitFor(() => expect(h.local.data[briefKey]).toContain('やること'))
+  expect(h.local.data[versionKey]).toBe('1')
 })

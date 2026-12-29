@@ -47,22 +47,20 @@ export function DashboardSettings() {
     pending.current = life
     const session = controller.playbackSignal
     session?.addEventListener('abort', () => life.abort(), { signal: life.signal })
-    const current = () =>
+    const foreground = () =>
       session === controller.playbackSignal &&
       !session?.aborted &&
-      !life.signal.aborted &&
       !document.hidden &&
       store.active() &&
-      nav.current() === 'settings' &&
-      !controller.playbackSignal?.aborted &&
       store.get().settings === settings &&
       origin === dashboardOrigin()
+    const current = () => foreground() && !life.signal.aborted && nav.current() === 'settings'
     wait(true)
     try {
       if (!current()) return
       if (enable === 'refresh') {
         if (!ready || value?.state !== 'active') return
-        await store.refreshDashboard(value.generation, current)
+        await store.refreshDashboard(value.generation, foreground)
       } else if (enable) {
         if (!ready || (!tasks && !recap) || (value && value.state !== 'off')) return
         const ok = await overlays.confirm({
@@ -88,7 +86,7 @@ export function DashboardSettings() {
           'success',
         )
     } catch {
-      if (current())
+      if (foreground())
         overlays.toast(
           '操作を確認できません。Evenアプリでカードを外し、表示状態を確認して再試行してください。',
           'danger',

@@ -22,13 +22,18 @@ export function watchDashboard(
   const at = Date.now()
   async function update(grant: Extract<DashboardPermission, { state: 'active' }>, key: string) {
     if (!current() || last === key) return
+    let stale = false
     try {
       if (grant.origin !== origin) throw Error()
-      await publishDashboard(db, native, settings, grant, current, () => verified(settings))
+      await publishDashboard(db, native, settings, grant, current, async () => {
+        const matches = await verified(settings)
+        if (!matches) stale = true
+        return matches
+      })
       last = key
     } catch {
       last = ''
-      if (!current() || queued) return
+      if (stale || !current() || queued) return
       try {
         await revokeDashboard(db, native, grant.generation)
       } catch {}

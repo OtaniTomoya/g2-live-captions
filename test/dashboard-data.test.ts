@@ -215,3 +215,23 @@ it('clears a corrupt permission and keeps observing subsequent approvals', async
     life.abort()
   }
 })
+
+it('does not revoke or erase a valid grant from a stale settings view', async () => {
+  const chosen = await grant(true, false)
+  const kv = { get: async () => '', set: vi.fn(async () => true) }
+  const native = dashboardStorage(kv, kv, kv, {
+    request: (_name: string, work: () => Promise<void>) => work(),
+  } as LockManager)
+  const verified = vi.fn(async () => false)
+  const life = new AbortController()
+  try {
+    const revoke = vi.spyOn(native, 'clear')
+    watchDashboard(db, native, chosen.origin, () => settings, verified, life.signal, vi.fn())
+    await vi.waitFor(() => expect(verified).toHaveBeenCalled())
+    expect(revoke).not.toHaveBeenCalled()
+    expect(await db.dashboard.get('current')).toEqual(chosen)
+    expect(kv.set).not.toHaveBeenCalled()
+  } finally {
+    life.abort()
+  }
+})
