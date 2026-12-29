@@ -6,6 +6,7 @@ import { webdav } from './webdav'
 
 type Request = VaultOwner & {
   grant?: GithubGrant
+  onSuspension?: (outcome: 'paused' | 'pauseFailed' | 'skipped') => void
   verify: () => Promise<boolean>
   note: VaultNote
   markdown: string
@@ -52,6 +53,8 @@ export async function submitWebdav(db: AppDB, request: Request) {
               row.vaultOutcome !== 'saved' ||
               row.davOutcome !== 'unconfirmed' ||
               row.saveIncomplete ||
+              row.gaps.length > 0 ||
+              note.incomplete ||
               row.imported ||
               row.mergeId ||
               row.transcriptRevision ||
@@ -68,7 +71,8 @@ export async function submitWebdav(db: AppDB, request: Request) {
         },
       )
     }
-    return webdav({
+    const result = await webdav({
+      automatic: !!grant,
       kind: 'note',
       origin: connection.origin,
       password: connection.apiKey,
@@ -80,6 +84,21 @@ export async function submitWebdav(db: AppDB, request: Request) {
       current,
       readOnly,
     })
+    // Invalidate before recording the refusal, even if the note was deleted.
+    if (grant && (result === 'access' || result === 'conflict' || result === 'unsafe')) {
+      try {
+        const suspension = await db.transaction('rw', db.davGrants, db.davEpoch, db.deletion, async () => {
+          if ((await db.deletion.count()) || !(await currentDav(db, grant))) return 'skipped' as const
+          await db.davEpoch.put({ id: 'current', revision: null })
+          await db.davGrants.clear()
+          return 'paused' as const
+        })
+        request.onSuspension?.(suspension)
+      } catch {
+        request.onSuspension?.('pauseFailed')
+      }
+    }
+    return result
   }
   if (!readOnly)
     return reservedDelivery(db, {
@@ -122,31 +141,32 @@ export async function deliverDav(
   owner: VaultOwner & { verify: () => Promise<boolean> },
   signal: AbortSignal,
 ) {
+  let stopped: 'paused' | 'pauseFailed' | 'skipped' | undefined
   const markdown = note && vaultMarkdown(note, owner.settings)
   const result =
-    note && markdown && !note.webdav && note.sessionId === id && (await stillDav(db, grant, owner))
-      ? await submitWebdav(db, { ...owner, grant, note, markdown, revision: grant.connection, signal, readOnly: false })
+    note && !note.incomplete && markdown && !note.webdav && note.sessionId === id && (await stillDav(db, grant, owner))
+      ? await submitWebdav(db, {
+          ...owner,
+          onSuspension: (value) => {
+            stopped = value
+          },
+          grant,
+          note,
+          markdown,
+          revision: grant.connection,
+          signal,
+          readOnly: false,
+        })
       : 'cancelled'
-  let davOutcome: NonNullable<import('./db').SessionRow['davOutcome']> =
-    result === 'verified'
+  const davOutcome: NonNullable<import('./db').SessionRow['davOutcome']> =
+    stopped ??
+    (result === 'verified'
       ? 'verified'
       : result === 'unknown'
         ? 'unconfirmed'
         : result === 'changed' || result === 'cancelled'
           ? 'skipped'
-          : 'failed'
-  if (result === 'access' || result === 'conflict' || result === 'unsafe') {
-    try {
-      davOutcome = await db.transaction('rw', db.davGrants, db.davEpoch, db.deletion, async () => {
-        if ((await db.deletion.count()) || !(await currentDav(db, grant))) return 'skipped' as const
-        await db.davEpoch.put({ id: 'current', revision: null })
-        await db.davGrants.clear()
-        return 'paused' as const
-      })
-    } catch {
-      davOutcome = 'pauseFailed'
-    }
-  }
+          : 'failed')
   await db.transaction('rw', db.sessions, db.deletion, async () => {
     if (!(await db.deletion.count()) && (await db.sessions.get(id))?.davOutcome === 'unconfirmed')
       await db.sessions.update(id, { davOutcome })

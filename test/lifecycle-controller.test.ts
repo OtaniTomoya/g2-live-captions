@@ -15450,6 +15450,10 @@ it.each([
   'reconnect',
   'revokeFailed',
   'dual',
+  'gap',
+  'gapDuringHead',
+  'late403',
+  'putLate412',
   'disconnectDuringHead',
   'regrantDuringHead',
   'staleEpoch',
@@ -15502,6 +15506,11 @@ it.each([
           await env.db.davGrants.clear()
           await authorizeDav(env.db, mode, undefined, owner)
         }
+        if (kind === 'gapDuringHead') await env.db.sessions.update(id, { gaps: [{ from: 1, to: 2 }] })
+        if (kind === 'late403') {
+          env.setSettings({ ...env.settings(), lensOff: true })
+          return new Response(null, { status: 403 })
+        }
         if (kind === 'edited') await env.db.sessions.update(id, { transcriptRevision: 2 })
         if (kind === 'deleted') await env.db.vault.clear()
         if (kind === 'reconnect') {
@@ -15511,6 +15520,10 @@ it.each([
         return new Response(null, { status: 404 })
       }
       if (init.method === 'PUT') {
+        if (kind === 'putLate412') {
+          env.setSettings({ ...env.settings(), lensOff: true })
+          return new Response(null, { status: 412 })
+        }
         if (kind === 'putConflict') return new Response(null, { status: 412 })
         if (kind === 'putFull') return new Response(null, { status: 507 })
         if (kind === 'putError') return new Response(null, { status: 503 })
@@ -15524,6 +15537,23 @@ it.each([
     await startPhone(env)
     id = env.live()!.id
     await say(env, '架空の発話')
+    if (kind === 'gap') {
+      env.fb.audioFrame()
+      await advance(20000)
+      env.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+      await settle()
+      await advance(CHECKPOINT_MS)
+      expect((await env.db.sessions.get(id))?.gaps).toHaveLength(1)
+    }
+    const order: string[] = []
+    if (kind === 'access') {
+      env.db.vault.hook('updating', (changes) => {
+        if (JSON.stringify(changes).includes('access')) order.push('receipt')
+      })
+      env.db.davEpoch.hook('creating', () => {
+        order.push('pause')
+      })
+    }
     if (kind === 'revoked') await env.db.davGrants.delete(mode.id)
     if (kind === 'late') await authorizeDav(env.db, mode, undefined, owner)
     if (kind === 'revokeFailed') vi.spyOn(env.db.davGrants, 'clear').mockRejectedValueOnce(Error())
@@ -15536,7 +15566,8 @@ it.each([
     await settle(400)
     const saved = await env.db.sessions.get(id)
     const success = kind === 'normal' || kind === 'dual'
-    const paused = kind === 'putConflict' || kind === 'access' || kind === 'conflict'
+    const paused =
+      kind === 'putLate412' || kind === 'late403' || kind === 'putConflict' || kind === 'access' || kind === 'conflict'
     expect(saved?.davOutcome).toBe(
       success
         ? 'verified'
@@ -15553,6 +15584,7 @@ it.each([
                   : 'skipped',
     )
     if (kind === 'dual') expect(saved?.githubOutcome).toBe('access')
+    if (kind === 'access') expect(order).toEqual(['pause', 'receipt'])
     if (paused) {
       expect(await env.db.davGrants.count()).toBe(0)
       await expect(authorizeDav(env.db, mode, undefined, owner)).rejects.toThrow()

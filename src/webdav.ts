@@ -16,6 +16,7 @@ type Test = { kind: 'probe'; approved: boolean; id: string }
 type Write = {
   kind: 'note'
   readOnly?: boolean
+  automatic?: boolean
   note: VaultNote
   markdown: string
   current: () => Promise<boolean>
@@ -85,7 +86,13 @@ export async function webdav(input: Access & (Test | Write)): Promise<Result> {
         }),
         deadline,
       )
-      if (!allowed() || res.redirected || (res.url && res.url !== url)) {
+      // A confirmed refusal can still suspend this connection after a settings change.
+      const refusal =
+        input.kind === 'note' &&
+        input.automatic &&
+        method !== 'GET' &&
+        (res.status === 401 || res.status === 403 || (method === 'HEAD' ? res.ok : res.status === 412))
+      if ((!allowed() && !refusal) || res.redirected || (res.url && res.url !== url)) {
         void res.body?.cancel().catch(() => {})
         throw Error()
       }
