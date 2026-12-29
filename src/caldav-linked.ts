@@ -73,14 +73,14 @@ export async function linkedCalDAV(db: AppDB, context: Context, target: Selectio
       throw new TaskExpired()
     return { ...context, active, review }
   }
-  const finish = async (id: string, result: Parameters<typeof resolveLinkedWrite>[4]) => {
+  const finish = async (id: string, result: Parameters<typeof resolveLinkedWrite>[4], current = active) => {
     await check(id)
     await db.transaction(
       'rw',
       [db.caldavEpoch, db.taskSelections, db.taskLinks, db.tasks, db.deletion, db.minutes, db.sessions, db.retention],
       async () => {
         if (!(await caldavAccount.current(db, selection.account))) throw new TaskExpired()
-        await resolveLinkedWrite(db, selection, local, id, result, owner)
+        await resolveLinkedWrite(db, selection, local, id, result, { settings, active: current })
       },
     )
   }
@@ -183,8 +183,8 @@ export async function linkedCalDAV(db: AppDB, context: Context, target: Selectio
       name: evidence.name,
       apply: async () => {
         await check(pending?.id)
-        await evidence.confirm()
-        if (pending) return finish(pending.id, { remote: link.remote, deleted: true })
+        const live = await evidence.confirm()
+        if (pending) return finish(pending.id, { remote: link.remote, deleted: true }, live)
         await check()
         await db.transaction(
           'rw',
@@ -211,7 +211,7 @@ export async function linkedCalDAV(db: AppDB, context: Context, target: Selectio
                 version: link.version,
               },
               settings,
-              active,
+              live,
             )
           },
         )

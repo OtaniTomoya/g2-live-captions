@@ -2,6 +2,7 @@
 import 'fake-indexeddb/auto'
 import { createHash } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
+import { linkedCalDAV } from '../src/caldav-linked'
 import { taskJournalHandler } from '../worker/caldav/caldav-journal'
 import { account, allowed, body, collection, entry, origin, password, xml } from './helpers/caldav'
 import { $, click, configured, disabled, harness, settle, top } from './helpers/ui'
@@ -249,5 +250,46 @@ it.each(['recorded', 'reset', 'moved', 'intervening-delete', 'permission-lost', 
     expect(await db.tasks.count()).toBe(mode === 'recorded' ? 0 : 1)
     if (mode !== 'recorded') expect((await db.taskLinks.get(local.id))?.write?.result).toBe('deleted')
     expect(send.mock.calls.filter((c) => c[1]?.method === 'DELETE')).toHaveLength(1)
+  },
+)
+
+it.each([false, true])(
+  'does not commit an expired final receipt after an authorization delay, pending=%s',
+  async (pending) => {
+    const { db, send, local, target } = await open()
+    const link = (await db.taskLinks.get(local.id))!
+    if (pending)
+      await db.taskLinks.put({
+        ...link,
+        write: { id: crypto.randomUUID(), revision: 1, result: 'deleted', priorVersion: link.version },
+      })
+    let reads = 0,
+      checks = 0
+    const event = crypto.randomUUID()
+    send.mockImplementation(async (_, init) => {
+      if (init?.method === 'PROPFIND') return collection()
+      if (init?.method === 'REPORT') return xml('')
+      reads++
+      return Response.json({ list: 'work', removed: [{ remote: link.remote, version: link.version, event }] })
+    })
+    const action = await linkedCalDAV(
+      db,
+      {
+        settings: configured({ caldav: { origin, generation: account, apiKey: password } }),
+        active: () => true,
+        signal: new AbortController().signal,
+        verify: async () => {
+          if (reads === 2 && ++checks === 2) vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16000)
+          return true
+        },
+      },
+      target,
+      local.id,
+    )
+    const preview = await action.deletion()
+    await expect(preview.apply()).rejects.toThrow()
+    expect(checks).toBe(2)
+    expect(await db.tasks.count()).toBe(1)
+    expect(!!(await db.taskLinks.get(local.id))?.write).toBe(pending)
   },
 )

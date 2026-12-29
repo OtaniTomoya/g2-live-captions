@@ -379,11 +379,16 @@ export async function deletedTodo(context: ReadSource, remote: string, version: 
     const batch = await caldavTasks({ ...context, review })
     if (!batch.items || batch.skipped !== 0 || batch.items.some((row) => row.remote === remote)) throw Error()
     const name = await selectedCaldavName({ ...context, review })
+    const started = Date.now()
     const result = await request(source, list, { method: 'RECEIPTS' })
     if (result.error) throw Error()
     const event = deletionEvent(JSON.parse(result.xml), list, remote, version)
-    if (!event || !result.live()) throw Error()
-    return { name, event }
+    const live = () => {
+      const elapsed = Date.now() - started
+      return elapsed >= 0 && elapsed < 15000 && result.live()
+    }
+    if (!event || !live()) throw Error()
+    return { name, event, live }
   }
   const initial = await verify()
   return {
@@ -391,6 +396,7 @@ export async function deletedTodo(context: ReadSource, remote: string, version: 
     confirm: async () => {
       const next = await verify()
       if (next.event !== initial.event || next.name !== initial.name) throw Error()
+      return next.live
     },
   }
 }

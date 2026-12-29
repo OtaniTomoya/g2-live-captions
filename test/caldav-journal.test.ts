@@ -155,3 +155,27 @@ it.each(['ok', 'wrong-tag', 'denied', 'failed', 'not-found', 'wrong-method', 'wr
     }
   },
 )
+
+it.each(['wall', 'monotonic', 'read', 'failed-write'])(
+  'invalidates all lists after a partial rollback (%s)',
+  async (mode) => {
+    vi.useFakeTimers()
+    const wall = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    const monotonic = vi.spyOn(performance, 'now').mockReturnValue(1000)
+    const j = deletionJournal()
+    await j.mutate(list, member, 'DELETE', success)
+    monotonic.mockReturnValue(3000)
+    wall.mockReturnValue(3000)
+    if (mode === 'read') await j.read('another')
+    else if (mode === 'failed-write')
+      await j.mutate('another', member, 'PUT', async () => ({ response: new Response(null, { status: 412 }) }))
+    else await j.mutate('another', member, 'DELETE', success)
+    if (mode === 'monotonic') monotonic.mockReturnValue(2000)
+    else wall.mockReturnValue(2000)
+    expect((await (await j.read(list)).json()).removed).toHaveLength(0)
+    wall.mockReturnValue(4000)
+    monotonic.mockReturnValue(4000)
+    expect((await (await j.read('another')).json()).removed).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
+  },
+)

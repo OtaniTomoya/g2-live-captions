@@ -35,11 +35,17 @@ export function deletionJournal() {
       if (entries.get(key)?.event === event) discard(key)
     }, lifetime)
   }
+  let lastWall = -Infinity
+  let lastTick = -Infinity
   function prune() {
     const now = performance.now(),
       wall = Date.now()
+    const rollback = now < lastTick || wall < lastWall
+    lastWall = wall
+    lastTick = now
     for (const [key, row] of entries)
-      if (now < row.at || now - row.at >= lifetime || wall < row.wall || wall - row.wall >= lifetime) discard(key)
+      if (rollback || now - row.at >= lifetime || wall - row.wall >= lifetime) discard(key)
+    return { at: now, wall }
   }
   async function mutate(
     list: string,
@@ -54,6 +60,7 @@ export function deletionJournal() {
       !['PUT', 'DELETE'].includes(operation)
     )
       throw Error()
+    prune()
     writing = true
     try {
       const key = await digest(JSON.stringify([list, member]))
@@ -68,7 +75,7 @@ export function deletionJournal() {
         if (data.success) {
           const remote = await digest(JSON.stringify([list, member, data.data.uid]))
           const version = await digest(data.data.etag)
-          prune()
+          const time = prune()
           if (entries.size >= 100) {
             const oldest = entries.keys().next()
             if (!oldest.done) discard(oldest.value)
@@ -79,8 +86,7 @@ export function deletionJournal() {
             remote,
             version,
             event,
-            at: performance.now(),
-            wall: Date.now(),
+            ...time,
             timer: expire(key, event),
           })
         }
@@ -88,6 +94,7 @@ export function deletionJournal() {
       return response
     } finally {
       writing = false
+      prune()
     }
   }
   async function read(list: string) {
