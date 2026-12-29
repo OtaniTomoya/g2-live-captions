@@ -276,3 +276,19 @@ it('accepts mixed-case VTODO values without relaxing XML names', () => {
   expect(taskCollections(wrap(root + mixed), home, unsafe)).toHaveLength(1)
   expect(taskCollections(wrap(root + mixed.replace('c:comp ', 'c:Comp ')), home, unsafe)).toEqual([])
 })
+
+it.each([
+  work.replace('</d:response>', '<d:response><d:status>HTTP/1.1 507 Failed</d:status></d:response>'),
+  work.replace('</d:propstat>', '<d:href>/tasks/other/</d:href></d:propstat>'),
+  work.replace('</d:prop>', '<d:status>HTTP/1.1 500 Failed</d:status></d:prop>'),
+  work.replace('<d:collection/>', '<d:collection/><d:response/>'),
+  work.replace('<d:response>', '<d:response>failed'),
+  work.replace('<d:propstat>', '<d:propstat><![CDATA[failed]]>'),
+  work.replace('<d:prop>', '<d:prop>failed'),
+])('rejects misplaced DAV elements and structural text for both discovery and recheck %#', (input) => {
+  expect(() => taskCollections(wrap(root + input), home, unsafe)).toThrow()
+  expect(() => taskCollections(wrap(input), home, unsafe, 'work')).toThrow()
+})
+it('rejects stray text directly in multistatus', () => {
+  expect(() => taskCollections(wrap('failed' + root + work), home, unsafe)).toThrow()
+})

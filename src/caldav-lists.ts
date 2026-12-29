@@ -20,15 +20,42 @@ function plain(e: Element) {
   if (e.childElementCount) throw Error()
   return e.textContent ?? ''
 }
+const structuralNames = new Set([
+  'multistatus',
+  'response',
+  'propstat',
+  'prop',
+  'status',
+  'href',
+  'error',
+  'location',
+  'responsedescription',
+])
+function structure(parent: Element, ...allowed: string[]) {
+  for (const node of parent.childNodes) {
+    if ((node.nodeType === Node.TEXT_NODE || node.nodeType === Node.CDATA_SECTION_NODE) && node.textContent?.trim())
+      throw Error()
+  }
+  if (matches(parent, 'prop')) {
+    for (const el of parent.getElementsByTagNameNS(dav, '*')) if (structuralNames.has(el.localName)) throw Error()
+    return
+  }
+  for (const child of parent.children)
+    if (child.namespaceURI !== dav || !allowed.includes(child.localName)) throw Error()
+}
 function properties(response: Element) {
+  structure(response, 'href', 'propstat')
   const groups = children(response, 'propstat')
-  if (!groups.length || children(response, 'status').length || children(response, 'error').length) throw Error()
+  if (!groups.length) throw Error()
   const found = new Map<string, Element | undefined>()
   for (const group of groups) {
+    structure(group, 'prop', 'status')
     const status = plain(required(group, 'status'))
     const code = /^HTTP\/\d+\.\d+ (200|404)(?: [^\r\n]*)?$/.exec(status)?.[1]
-    if (!code || children(group, 'error').length) throw Error()
-    for (const prop of required(group, 'prop').children) {
+    if (!code) throw Error()
+    const container = required(group, 'prop')
+    structure(container)
+    for (const prop of container.children) {
       const key =
         prop.namespaceURI === dav && ['displayname', 'resourcetype'].includes(prop.localName)
           ? prop.localName
@@ -83,8 +110,9 @@ export function taskCollections(xml: string, home: URL, unsafe: (value: string) 
   const root = doc.documentElement
   if (!root || !matches(root, 'multistatus') || doc.getElementsByTagNameNS('*', 'parsererror').length || doc.doctype)
     throw Error()
+  structure(root, 'response')
   const responses = children(root, 'response')
-  if (!responses.length || responses.length > 101 || root.childElementCount !== responses.length) throw Error()
+  if (!responses.length || responses.length > 101) throw Error()
   const seen = new Set<string>()
   const lists: { id: string; name: string; position: number }[] = []
   for (const response of responses) {
