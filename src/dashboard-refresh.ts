@@ -12,7 +12,7 @@ export function watchDashboard(
   get: () => Settings,
   verified: (settings: Settings) => Promise<boolean>,
   signal: AbortSignal,
-  warn: () => void,
+  warn: (reason?: 'stale') => void,
 ) {
   const settings = get()
   const current = () => !signal.aborted && settings === get()
@@ -33,7 +33,8 @@ export function watchDashboard(
       last = key
     } catch {
       last = ''
-      if (stale || !current() || queued) return
+      if (!current() || queued) return
+      if (stale) return warn('stale')
       try {
         await revokeDashboard(db, native, grant.generation)
       } catch {}

@@ -670,7 +670,7 @@ export class AppStore {
     const edit = <T>(fn: () => Promise<T>) => (active() ? fn() : Promise.reject(new ExpiredScreen()))
     return {
       active,
-      observeDashboard: (controller: AppController, warn: () => void) => {
+      observeDashboard: (controller: AppController, warn: (reason?: 'stale') => void) => {
         const native = this.kv.dashboard
         const origin = dashboardOrigin()
         if (!native || !origin || typeof navigator.locks?.request !== 'function') return
