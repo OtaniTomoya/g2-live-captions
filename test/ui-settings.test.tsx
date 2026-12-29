@@ -1142,11 +1142,11 @@ describe('設定 > モード', () => {
     expect($('[data-field="namedLookup"]').hasAttribute('checked')).toBe(false)
     await ion($('[data-field="namedLookup"]'), 'ionChange', { checked: true })
     await click($('[data-testid="save-mode"]'))
-    expect(h.store.get().modes.find((m) => m.id === 'conversation')?.namedLookup).toBe(true)
+    await vi.waitFor(() => expect(h.store.get().modes.find((m) => m.id === 'conversation')?.namedLookup).toBe(true))
     await click($('[data-testid="duplicate-mode"]'))
     expect($('[data-field="namedLookup"]').hasAttribute('checked')).toBe(false)
     await click($('[data-testid="save-mode"]'))
-    expect(h.store.get().modes.find((m) => !m.builtin)?.namedLookup).toBe(false)
+    await vi.waitFor(() => expect(h.store.get().modes.find((m) => !m.builtin)?.namedLookup).toBe(false))
   })
   it('reorder persists the new order', async () => {
     const h = await openModes()
