@@ -1,8 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { containsCredential, homeKeyConflict, homeRecord, type Settings } from '../config'
-import { probeHomeDevice, readHomeDevice } from '../home-read'
+import { choices, type Device } from '../home-actions'
+import { inspect, payload } from '../home-command'
+import { probeHomeDevice } from '../home-read'
 import { homeOrigin } from '../providers'
-import { evValue, Hint, Page, WarnCard } from './common'
+import { evChecked, evValue, Hint, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import { useExport } from './use-export'
 
@@ -47,6 +49,12 @@ export function HomeAssistantPage() {
                 ? 'プライベートモード中は機器を利用できません。'
                 : '接続先が一致しません。専用版の設定を確認してください。'}
             </WarnCard>
+          )}
+          {account && (
+            <Hint>
+              操作中に画面を閉じても送信済みの操作は取り消せません。結果が不明な場合は再操作の前に Home Assistant
+              で確認してください。
+            </Hint>
           )}
           {account?.devices.map((device) => (
             <ion-list key={device.entity} inset>
@@ -314,11 +322,32 @@ const states = {
   disarming: '警戒解除中',
   triggered: '発報中',
 }
+function describe(device: Device) {
+  const extra =
+    device.position != null
+      ? '（開度 ' + device.position + '%）'
+      : device.climate?.temperature != null
+        ? '（設定温度 ' + device.climate.temperature + '）'
+        : ''
+  return states[device.state] + extra
+}
 function DeviceStatus({ settings, device, close }: { settings: Settings; device: Choice; close: () => void }) {
   const { store } = useEnv()
+  const [review, setReview] = useState<Extract<Awaited<ReturnType<typeof inspect>>, { send: unknown }>>()
+  const [agreed, agree] = useState(false)
+  const [selected, select] = useState<number>()
+  const [temperature, change] = useState('')
+  const pin = useRef<HTMLIonInputElement | null>(null)
+  const secret = useRef('')
+  const busy = useRef(false)
+  function clear() {
+    secret.current = ''
+    if (pin.current) pin.current.value = ''
+  }
+  useLayoutEffect(() => clear, [])
   const [message, show] = useState('状態を取得しています。')
   const { active, anchor, signal, lock } = useExport(settings, close, async () => {
-    const result = await readHomeDevice({
+    const result = await inspect({
       settings,
       entity: device.entity,
       revision: settings.home?.revision ?? '',
@@ -326,9 +355,41 @@ function DeviceStatus({ settings, device, close }: { settings: Settings; device:
       current: active,
       verify: () => store.vaultSettingsCurrent(settings),
     })
-    if (active())
-      show('error' in result ? issues[result.error] : '取得時の状態は' + states[result.device.state] + 'です。')
+    if (active() && 'send' in result) setReview(result)
+    if (active()) show('error' in result ? issues[result.error] : '取得時の状態は' + describe(result.device) + 'です。')
   })
+  useLayoutEffect(() => {
+    if (!review) return
+    const timer = window.setTimeout(() => {
+      if (busy.current || !active()) return
+      busy.current = true
+      clear()
+      setReview(undefined)
+      show('確認期限が切れました。状態を取得し直してください。')
+    }, 60000)
+    return () => window.clearTimeout(timer)
+  }, [review])
+  const options = review ? choices(review.device) : []
+  const action = selected !== undefined ? options[selected] : undefined
+  const climate = review?.device.climate
+  async function confirm() {
+    if (!agreed || !active() || busy.current || !review || selected === undefined) return
+    const input = { index: selected, code: secret.current, temperature }
+    clear()
+    if (!payload(device.entity, review.device, input)) return show('入力内容を確認してください。')
+    busy.current = true
+    setReview(undefined)
+    show('状態を再確認しています。送信後に画面を閉じても操作は取り消せません。')
+    try {
+      const result = await review.send(input)
+      if (!active()) return
+      if (result === 'expired' || result === 'invalid') show('送信しませんでした。状態と入力を確認し直してください。')
+      else if (result === 'uncertain') show('操作結果は不明です。再操作の前に Home Assistant で確認してください。')
+      else show('要求を受け付けました。再取得時の状態は' + describe(result) + 'です。実際の動作を確認してください。')
+    } catch {
+      if (active()) show('操作結果は不明です。Home Assistant で確認してください。')
+    }
+  }
   return (
     <div ref={anchor}>
       <ion-list inset>
@@ -339,6 +400,69 @@ function DeviceStatus({ settings, device, close }: { settings: Settings; device:
           </ion-label>
         </ion-item>
         <Hint>{message}</Hint>
+        {review &&
+          (action ? (
+            <>
+              <WarnCard>
+                {settings.home?.origin} の {device.label}（{device.entity}）で「{action.label}
+                」を実行します。機器の割り当てや連動する自動処理、周囲の安全を確認してください。送信後は取り消せません。
+              </WarnCard>
+              {action.code && (
+                <ion-item>
+                  <ion-input
+                    ref={pin}
+                    label={review.device.domain === 'lock' ? '鍵のコード' : '警報コード'}
+                    type="password"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    autocorrect="off"
+                    spellcheck={false}
+                    onionInput={(e: Event) => {
+                      if (active() && !busy.current) secret.current = evValue(e)
+                    }}
+                  />
+                </ion-item>
+              )}
+              {action.service === 'set_temperature' && climate && (
+                <>
+                  <Hint>
+                    現在の設定は {climate.temperature} です。Home Assistant の温度単位を確認し、{climate.min_temp} ～{' '}
+                    {climate.max_temp} で指定してください。
+                  </Hint>
+                  <ion-item>
+                    <ion-input
+                      label="目標温度"
+                      inputmode="decimal"
+                      value={temperature}
+                      onionInput={(e: Event) => change(evValue(e))}
+                    />
+                  </ion-item>
+                </>
+              )}
+              <Hint>前回の結果が不明な場合は再操作の前に Home Assistant で確認してください。</Hint>
+              <ion-item>
+                <ion-checkbox data-home-agree="" checked={agreed} onionChange={(e: Event) => agree(evChecked(e))}>
+                  安全を確認し、重複操作でないことを確認しました
+                </ion-checkbox>
+              </ion-item>
+              <ion-button disabled={!agreed} expand="block" color="danger" onClick={() => void confirm()}>
+                確認して実行
+              </ion-button>
+            </>
+          ) : (
+            <>
+              {options.length === 0 ? (
+                <Hint>現在の状態で使える操作はありません。</Hint>
+              ) : (
+                <Hint>60秒以内に操作を選び、内容を確認してください。</Hint>
+              )}
+              {options.map((item, i) => (
+                <ion-button key={item.service + item.mode} expand="block" fill="outline" onClick={() => select(i)}>
+                  {item.label}
+                </ion-button>
+              ))}
+            </>
+          ))}
         <ion-button expand="block" onClick={lock}>
           閉じる
         </ion-button>
