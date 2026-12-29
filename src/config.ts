@@ -65,7 +65,7 @@ const obsidianRecord = davRecord.extend({ apiKey: obsidianToken })
 
 import { githubRecord } from './github-connection'
 export const hasDedicatedKey = (value: string) =>
-  /ZzI6ZzJkYXZf[A-Za-z0-9+/]{58}={0,2}|github_pat_[A-Za-z0-9_]{32,}|hsk_[A-Za-z0-9._~+/-]{12,}|g2(?:(?:obs|dav|rm|qa|sc|sl|br|pw|pr|ac|ar|bc|bk)_[A-Za-z0-9_-]{43}|qg_[a-f0-9]{32})/i.test(
+  /ZzI6ZzJ(?:kYXZf|jYWxf)[A-Za-z0-9+/]{58}={0,2}|github_pat_[A-Za-z0-9_]{32,}|hsk_[A-Za-z0-9._~+/-]{12,}|g2(?:(?:obs|dav|cal|rm|qa|sc|sl|br|pw|pr|ac|ar|bc|bk)_[A-Za-z0-9_-]{43}|qg_[a-f0-9]{32})/i.test(
     value,
   )
 export function canonicalBaseUrl(input: string): string | null {

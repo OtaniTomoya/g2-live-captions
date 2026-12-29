@@ -282,3 +282,5 @@ module.
 - §258 src/todoist-history.ts, src/todoist-projects.ts, src/task-import.ts and src/ui/todoist-linked.tsx handle deletion evidence and local removal. See test/todoist-{history,removal,removal-ui,observation}.test.ts.
 - §259 src/todoist-comparison.ts, src/todoist-projects.ts and src/ui/todoist-linked.tsx compare one linked task. See test/todoist-{comparison,observation}.test.ts.
 - §260 src/todoist-edit.ts, src/todoist-projects.ts and src/ui/todoist-linked.tsx handle explicit title and deadline edits and recovery. See test/todoist-edit{,-ui}.test.ts.
+
+- §261 src/caldav-discovery.ts and src/caldav-lists.ts discover task-only collections on the isolated CALDAV_ORIGINS destination. See test/caldav-lists.test.ts.
