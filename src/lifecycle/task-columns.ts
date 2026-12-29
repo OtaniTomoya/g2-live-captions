@@ -1,3 +1,4 @@
+import { hasDisplayLink } from '../display-link'
 import type { Frame } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
 import { hubTaskLayout, roleInnerWidth, taskColumnsLayout } from '../glasses/layout'
@@ -18,13 +19,10 @@ const detail = hubTaskLayout()
 type Lists = Exclude<Awaited<ReturnType<ReturnType<typeof googleTaskLists>>>, { error: string }>
 type Tasks = Exclude<Awaited<ReturnType<ReturnType<typeof googleTaskItems>['load']>>, { error: string }>
 type List = { title: string; candidate?: Lists['items'][number] }
-function hasAddress(value: string) {
-  return [...value.matchAll(/[a-z][a-z0-9+.-]*:[^\s]+/gi)].some(([candidate]) => URL.canParse(candidate))
-}
 function clean(source: Source, value: string) {
   const visible = presentationText(captionText(value)).replace(/\s+/g, ' ').trim()
   return visible &&
-    !hasAddress(visible) &&
+    !hasDisplayLink(visible) &&
     !unsafeTranscript(visible, source.settings) &&
     !taskReader(source).unsafe(visible.replace(/\s/g, ''))
     ? visible
@@ -76,7 +74,7 @@ export class TaskColumns {
       this.unsafe = (value: string) =>
         unsafeTranscript(value, source.settings) ||
         taskReader(source).unsafe(value.replace(/\s/g, '')) ||
-        hasAddress(value.replace(/\n/g, '')) ||
+        hasDisplayLink(value.replace(/\n/g, '')) ||
         presentationText(value) !== value
       const check = <T extends object>(result: T): Exclude<T, { error: string }> => {
         if (this.closed || !taskReader(source).live()) throw Error()

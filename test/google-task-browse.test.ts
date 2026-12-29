@@ -215,3 +215,27 @@ it('backs out of a pending task page to the list column and aborts just that req
   expect(source.signal.aborted).toBe(false)
   view.close()
 })
+it.each(['TODO:買い物', 'MTG:10:30', 'Re:面談'])(
+  'retains ordinary headings such as %s in task detail',
+  async (title) => {
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ id: 'home', title }))
+      .mockResolvedValueOnce(Response.json({ kind: 'tasks#taskLists' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          kind: 'tasks#tasks',
+          items: [{ kind: 'tasks#task', id: 'a', etag: '"v"', title, status: 'needsAction' }],
+        }),
+      )
+    vi.stubGlobal('fetch', send)
+    const redraw = vi.fn()
+    const view = new TaskColumns({ read: async () => source, close: vi.fn(), reject: vi.fn() }, redraw)
+    await vi.waitFor(() => expect(redraw).toHaveBeenCalledOnce())
+    expect(view.frame('').text.main).toContain(title)
+    view.input({ kind: 'click' })
+    view.input({ kind: 'click' })
+    expect(view.frame('').text.main).toBe(title)
+    view.close()
+  },
+)
