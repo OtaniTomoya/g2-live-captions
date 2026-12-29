@@ -164,7 +164,7 @@ export async function phoneChat(
         return { message }
     }
     const answer = inbox ? { text: raw } : codeAnswer(raw, settings)
-    if (!answerParts(answer.text, settings)) return { message }
+    if (!inbox && !answerParts(answer.text, settings)) return { message }
     if (!answer.text.trim() && !answer.code) return { message: answer.notice ?? message }
     if (await abortable(db.deletion.get('all'), signal)) return { message }
     check()
