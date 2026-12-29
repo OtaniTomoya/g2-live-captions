@@ -215,3 +215,22 @@ it('binds the selected list only after renewing the separate Tasks grant', async
   for (const [, init] of send.mock.calls.slice(1)) expect(init?.headers).toEqual({ Authorization: 'Bearer ' + access })
   for (const secret of [entry.title, access, envelope]) expect(JSON.stringify(saved)).not.toContain(secret)
 })
+it.each(['refresh', 'save'])('rejects renewal when another instance invalidates the grant during %s', async (stage) => {
+  const h = await page(true)
+  const client = googleTasksClient(h.env.store)
+  const invalidate = () => h.db.googleTasksEpoch.put({ id: 'current', revision: null })
+  const before = structuredClone(h.kv.data)
+  const save = h.kv.set
+  vi.spyOn(h.kv, 'set').mockImplementationOnce(async (k, v) => {
+    const result = await save(k, v)
+    if (stage === 'save') await invalidate()
+    return result
+  })
+  send.mockImplementationOnce(async () => {
+    if (stage === 'refresh') await invalidate()
+    return response({ ...token, envelope: 'E'.repeat(16) + '.' + 'f'.repeat(32) })
+  })
+  await expect(client.token()).rejects.toThrow()
+  if (stage === 'refresh') expect(h.kv.data).toEqual(before)
+  expect(client.validAccess(token.access)).toBe(false)
+})

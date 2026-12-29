@@ -17,6 +17,7 @@ import {
 import { AppDB } from './db'
 import { startLayout } from './glasses/layout'
 import { GlassesRenderer } from './glasses/renderer'
+import { replaceGoogleTaskAccount } from './google-task-account'
 import { BridgeHost, wireFull } from './host'
 import { loadRestore, type SessionBridge } from './lifecycle/controller'
 import { placeTimeout } from './place'
@@ -261,7 +262,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         (await confirmAction({
           header: '設定を初期化しますか？',
           message:
-            '先に場所の自動記録と要約の自動共有をオフにし、設定と保存したキー、カレンダーの連携情報を削除します。カレンダーやGoogle ドライブ、Google Tasks を連携していた場合はGoogleアカウントで許可を取り消してください。' +
+            'Google Tasks のリスト選択と対応付けを解除します。端末のタスクは残ります。先に場所の自動記録と要約の自動共有をオフにし、設定と保存したキー、カレンダーの連携情報を削除します。カレンダーやGoogle ドライブ、Google Tasks を連携していた場合はGoogleアカウントで許可を取り消してください。' +
             ONEDRIVE_REMOVAL +
             '通知メールを予約していた場合は配信元を無効にし、再開前に専用キーを変更してください。会話と保存した場所は残ります。次の会話を始める前にプライベートモードの設定を確認してください。',
           confirm: '初期化する',
@@ -271,7 +272,14 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         showStartup(root, '設定を初期化しています…')
         try {
           if (!db) throw new Error('missing database')
-          await withTimeout(Promise.all([db.placeConsent.clear(), db.memoryGrants.clear()]))
+          const revision = (await withTimeout(db.googleTasksEpoch.get('current')))?.revision ?? null
+          await withTimeout(
+            Promise.all([
+              db.placeConsent.clear(),
+              db.memoryGrants.clear(),
+              replaceGoogleTaskAccount(db, revision, null, () => true),
+            ]),
+          )
         } catch {
           db?.close()
           await recovery(root, false)

@@ -131,6 +131,10 @@ function sameMemory(a: Settings, b: Settings) {
   return !!left && a.defaultAgentId === b.defaultAgentId && JSON.stringify(left) === JSON.stringify(canonical(b))
 }
 
+function sameTasksGrant(a: Settings['googleTasks'], b: Settings['googleTasks']) {
+  return a?.generation === b?.generation && a?.origin === b?.origin && a?.envelope === b?.envelope
+}
+
 export class AppStore {
   private writingMemory = false
   memoryDestination() {
@@ -365,8 +369,12 @@ export class AppStore {
           })
         const previousTasks = this.data.settings.googleTasks
         const tasksChanged = previousTasks?.generation !== next.googleTasks?.generation
-        if (tasksChanged && previousTasks)
-          await replaceGoogleTaskAccount(this.db, previousTasks.generation, null, () => true)
+        if (tasksChanged) {
+          const revision = (await this.db.googleTasksEpoch.get('current'))?.revision ?? null
+          const saved = (await loadSettings(this.kv, { verifyOnly: true })).googleTasks
+          if (!sameTasksGrant(saved, previousTasks)) throw new ExpiredScreen()
+          if (revision !== null || previousTasks) await replaceGoogleTaskAccount(this.db, revision, null, () => true)
+        }
         const optOut = this.data.settings.privateMode && !next.privateMode
         const id = optOut ? newResetId() : null
         if (id) await this.db.deletion.put({ scope: 'privacy', id })
@@ -374,13 +382,7 @@ export class AppStore {
         await this.persistSettings(next)
         if (tasksChanged && next.googleTasks) {
           const saved = (await loadSettings(this.kv, { verifyOnly: true })).googleTasks
-          if (
-            !saved ||
-            saved.generation !== next.googleTasks.generation ||
-            saved.origin !== next.googleTasks.origin ||
-            saved.envelope !== next.googleTasks.envelope
-          )
-            throw new ExpiredScreen()
+          if (!saved || !sameTasksGrant(saved, next.googleTasks)) throw new ExpiredScreen()
           await replaceGoogleTaskAccount(this.db, null, saved.generation, () => true)
         }
         if (grant && memoryConsent) {
@@ -651,6 +653,17 @@ export class AppStore {
               previous.origin !== next.origin
             )
               throw new ExpiredScreen()
+            if (service === 'googleTasks') {
+              const persisted = await loadSettings(this.kv, { verifyOnly: true })
+              if (
+                persisted.privateMode ||
+                !sameTasksGrant(persisted.googleTasks, previous) ||
+                !(await googleTaskAccountCurrent(this.db, previous.generation)) ||
+                !active() ||
+                !current()
+              )
+                throw new ExpiredScreen()
+            }
             await this.persistSettings({ ...settings, [service]: next })
             // Settings identity owns drafts and in-flight work. Only the opaque credential changed.
             settings[service] = next

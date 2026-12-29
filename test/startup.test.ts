@@ -415,6 +415,7 @@ it('requires explicit confirmation to reset broken settings, and handles a faile
 it('can reset a confirmed broken document without resetting unrelated storage', async () => {
   const { bridge } = fixture()
   const previous = new AppDB()
+  await previous.googleTasksEpoch.put({ id: 'current', revision: crypto.randomUUID() })
   await previous.placeConsent.put({ id: 'location', generation: crypto.randomUUID() })
   await previous.places.put({ sessionId: 's', version: 'v', kind: 'label', label: '場所' })
   previous.close()
@@ -431,6 +432,7 @@ it('can reset a confirmed broken document without resetting unrelated storage', 
   await task
   expect(bridge.setLocalStorage).toHaveBeenCalledExactlyOnceWith(SETTINGS_STORAGE_KEY, value)
   expect(await data().store.db.placeConsent.count()).toBe(0)
+  expect((await data().store.db.googleTasksEpoch.get('current'))?.revision).toBeNull()
   expect(await data().store.db.places.count()).toBe(1)
   expect(JSON.parse(value)).toEqual({ version: 2, resetId: expect.any(String) })
   expect(data().store.get().settings.onboarded).toBe(false)

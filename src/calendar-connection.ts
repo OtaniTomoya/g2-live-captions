@@ -229,6 +229,7 @@ function connection(service: 'calendar' | 'drive' | 'onedrive' | 'googleTasks') 
           committing?.()
           return { ...s, [service]: record }
         })
+      if (tasks && !(await this.store.verifyCalendar(record, service))) throw new Error()
       if (!current() || this.store.get().settings[service] !== record) throw new Error()
       if (fresh()) this.access = { record, value: token.access, fresh }
     }

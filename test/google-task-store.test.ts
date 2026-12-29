@@ -49,7 +49,7 @@ it.each(['readback', 'transaction'])(
   async (failure) => {
     const kv = memStore()
     const store = await AppStore.open(kv, db)
-    if (failure === 'readback') vi.spyOn(kv, 'get').mockRejectedValueOnce(Error())
+    if (failure === 'readback') vi.spyOn(kv, 'get').mockResolvedValueOnce('').mockRejectedValueOnce(Error())
     else vi.spyOn(db.googleTasksEpoch, 'put').mockRejectedValueOnce(Error())
     await expect(store.update((s) => ({ ...s, googleTasks: connection }))).rejects.toThrow()
     db.close()
@@ -83,3 +83,21 @@ it('keeps the old connection disabled across restart when removing credentials f
   await reopened.update((s) => ({ ...s, googleTasks: null }))
   expect(reopened.get().settings.googleTasks).toBeNull()
 })
+it.each([true, false])(
+  'repairs an orphaned generation after settings loss, retained credential=%s',
+  async (retained) => {
+    const kv = memStore()
+    const old = await AppStore.open(kv, db)
+    await old.update((s) => ({ ...s, googleTasks: connection }))
+    await selectGoogleTaskList(db, undefined, { account: connection.generation, list: 'one' }, () => true)
+    const next = { ...connection, generation: newResetId() }
+    const key = Object.keys(kv.data)[0]!
+    kv.data[key] = retained ? JSON.stringify({ ...old.get().settings, googleTasks: next }) : ''
+    const reopened = await AppStore.open(kv, db)
+    if (retained) await reopened.update((s) => ({ ...s, googleTasks: null }))
+    await reopened.update((s) => ({ ...s, googleTasks: next }))
+    expect(await db.taskSelections.count()).toBe(0)
+    await expect(old.update((s) => ({ ...s, googleTasks: null }))).rejects.toThrow()
+    expect(await googleTaskAccountCurrent(db, next.generation)).toBe(true)
+  },
+)
