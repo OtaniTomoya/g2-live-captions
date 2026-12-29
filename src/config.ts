@@ -50,9 +50,19 @@ export interface Endpoint {
  * WHATWG parser accepts but fetch() would resolve relative to the app's own host) are rejected.
  * No credentials, query or fragment allowed in a base URL.
  */
+export const davPassword = z.string().regex(/^g2dav_[A-Za-z0-9_-]{43}$/)
+const davRecord = z.strictObject({
+  origin: z
+    .string()
+    .max(255)
+    .regex(/^https:\/\/[a-z0-9.-]+$/),
+  apiKey: davPassword,
+  revision: z.uuidv4(),
+})
+
 import { githubRecord } from './github-connection'
 export const hasDedicatedKey = (value: string) =>
-  /github_pat_[A-Za-z0-9_]{32,}|hsk_[A-Za-z0-9._~+/-]{12,}|g2(?:(?:rm|qa|sc|sl|br|pw|pr|ac|ar|bc|bk)_[A-Za-z0-9_-]{43}|qg_[a-f0-9]{32})/i.test(
+  /ZzI6ZzJkYXZf[A-Za-z0-9+/]{58}={0,2}|github_pat_[A-Za-z0-9_]{32,}|hsk_[A-Za-z0-9._~+/-]{12,}|g2(?:(?:dav|rm|qa|sc|sl|br|pw|pr|ac|ar|bc|bk)_[A-Za-z0-9_-]{43}|qg_[a-f0-9]{32})/i.test(
     value,
   )
 export function canonicalBaseUrl(input: string): string | null {
@@ -428,6 +438,7 @@ export const DEFAULT_SETTINGS = {
   defaultAgentId: null as string | null,
   askAgentId: null as string | null,
   bookmarks: { raindrop: null, karakeep: null },
+  webdav: null,
   github: null,
   hindsight: null,
   scriptService: null,
@@ -492,6 +503,7 @@ export const SettingsSchema = z.object({
   defaultAgentId: z.uuid().nullable().catch(null),
   askAgentId: z.uuid().nullable().catch(null),
   bookmarks: bookmarkSettings.catch(() => ({ raindrop: null, karakeep: null })),
+  webdav: davRecord.nullable().catch(null),
   github: githubRecord.nullable().catch(null),
   hindsight: hindsightRecord.nullable().catch(null),
   scriptService: scriptServiceRecord.nullable().catch(null),
@@ -829,6 +841,14 @@ export function resetDocument(id: string): string {
 export function containsBookmarkKey(value: string, settings: Settings) {
   return Object.values(settings.bookmarks).some((row) => row && value.includes(row.apiKey))
 }
+export function davKeyConflict(password: string, settings: Settings) {
+  return matchesStoredKey({ ...settings, webdav: null }, (key) =>
+    [password, btoa('g2:' + password)].some((v) => key.includes(v) || v.includes(key)),
+  )
+}
+function conflictingDavKey(s: Settings) {
+  return !!s.webdav && davKeyConflict(s.webdav.apiKey, s)
+}
 export function githubKeyConflict(token: string, settings: Settings) {
   return matchesStoredKey({ ...settings, github: null }, (key) => token.includes(key) || key.includes(token))
 }
@@ -866,7 +886,12 @@ function decodeSettings(raw: string): Settings {
   }
   if (!json || typeof json !== 'object' || Array.isArray(json)) throw new UnreadableSettings()
   const parsed = SettingsSchema.safeParse(json)
-  if (!parsed.success || conflictingBookmarkKey(parsed.data) || conflictingGithubKey(parsed.data))
+  if (
+    !parsed.success ||
+    conflictingBookmarkKey(parsed.data) ||
+    conflictingGithubKey(parsed.data) ||
+    conflictingDavKey(parsed.data)
+  )
     throw new UnreadableSettings()
   if (parsed.data.privateMode) parsed.data.debugLog = false
   if (!parsed.data.agents.some((a) => a.id === parsed.data.askAgentId)) parsed.data.askAgentId = null
@@ -899,6 +924,8 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
   if (!searchSchema.safeParse(s.search).success) throw new Error('ウェブ検索の設定を確認してください。')
   if (!bookmarkSettings.safeParse(s.bookmarks).success || conflictingBookmarkKey(s))
     throw Error('ブックマークの設定を確認してください。')
+  if (!davRecord.nullable().safeParse(s.webdav).success || conflictingDavKey(s))
+    throw Error('WebDAVの接続設定と専用パスワードを確認してください。')
   if (!githubRecord.nullable().safeParse(s.github).success || conflictingGithubKey(s))
     throw Error('GitHubの接続設定と専用トークンを確認してください。')
   if (!hindsightRecord.nullable().safeParse(s.hindsight).success) throw Error('Hindsightの接続設定を確認してください。')
@@ -950,6 +977,7 @@ export function withoutKeys(s: Settings): Settings {
     defaultAgentId: null,
     askAgentId: null,
     bookmarks: { raindrop: null, karakeep: null },
+    webdav: null,
     github: null,
     hindsight: null,
     scriptService: null,
@@ -994,6 +1022,10 @@ export function redact(text: string, s: Settings): string {
     if (agent.device) keys.add(agent.device.d)
   }
   for (const record of Object.values(s.bookmarks)) if (record) keys.add(record.apiKey)
+  if (s.webdav) {
+    keys.add(s.webdav.apiKey)
+    keys.add(btoa('g2:' + s.webdav.apiKey))
+  }
   if (s.github) keys.add(s.github.apiKey)
   if (s.hindsight) keys.add(s.hindsight.apiKey)
   if (s.scriptService) keys.add(s.scriptService.apiKey)
@@ -1031,6 +1063,7 @@ function matchesStoredKey(settings: Settings, matches: (key: string) => boolean)
       (a) => (!!a.endpoint.apiKey && matches(a.endpoint.apiKey)) || (!!a.device && matches(a.device.d)),
     ) ||
     Object.values(settings.bookmarks).some((record) => !!record && matches(record.apiKey)) ||
+    (!!settings.webdav && (matches(settings.webdav.apiKey) || matches(btoa('g2:' + settings.webdav.apiKey)))) ||
     (!!settings.github && matches(settings.github.apiKey)) ||
     (!!settings.hindsight && matches(settings.hindsight.apiKey)) ||
     (!!settings.scriptService && matches(settings.scriptService.apiKey)) ||

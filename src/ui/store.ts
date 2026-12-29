@@ -138,6 +138,19 @@ export class AppStore {
       ? s.memoryConsent
       : undefined
   }
+  async verifyWebdav(settings: Settings) {
+    const current = settings.webdav
+    if (!current || settings.privateMode || this.deletion || settings !== this.data.settings) return false
+    const saved = await loadSettings(this.kv, { verifyOnly: true })
+    return (
+      !this.deletion &&
+      settings === this.data.settings &&
+      !saved.privateMode &&
+      saved.webdav?.revision === current.revision &&
+      saved.webdav.origin === current.origin &&
+      saved.webdav.apiKey === current.apiKey
+    )
+  }
   async verifyGithub(settings: Settings) {
     const current = settings.github
     if (!current || settings.privateMode || this.deletion || this.data.settings !== settings) return false
@@ -553,6 +566,7 @@ export class AppStore {
           record.apiKey === row.apiKey
         )
       },
+      verifyWebdav: (settings: Settings) => active() && this.verifyWebdav(settings),
       verifyGithub: (settings: Settings) => active() && this.verifyGithub(settings),
       verifyHindsight: (settings: Settings) => active() && this.verifyHindsight(settings),
       memoryDestination: () => this.memoryDestination(),
