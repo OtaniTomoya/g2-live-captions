@@ -204,3 +204,31 @@ it.each([true, false])('explains why later local edits prevent recovery (delete 
   expect((await h.db.tasks.get('local'))?.category).toBe('仕事')
   expect((await h.db.taskLinks.get('local'))?.write).toBeUndefined()
 })
+
+import { changeTask } from '../src/tasks'
+
+it('guides dismissed items through restoration before another comparison', async () => {
+  const h = await preview()
+  send
+    .mockResolvedValueOnce(response(list))
+    .mockResolvedValueOnce(response(task))
+    .mockRejectedValueOnce(Error('offline'))
+  await click(byId('linked-update'))
+  await ready('linked-abandon-0')
+  const row = await h.db.tasks.get('local')
+  if (!row) throw Error()
+  await changeTask(h.db, row, 'dismiss', () => true)
+  await vi.waitFor(() => expect(top().textContent).toContain('「復元」'))
+  await click(byId('linked-abandon-0'))
+  await vi.waitFor(() => expect(top().textContent).toContain('未確認の記録を解除しました'))
+  expect(top().textContent).toContain('「復元」')
+  expect(top().querySelector('[data-testid="linked-read-0"]')).toBeNull()
+  const dismissed = await h.db.tasks.get('local')
+  if (!dismissed) throw Error()
+  await changeTask(h.db, dismissed, 'restore', () => true)
+  await ready('linked-read-0')
+  send.mockResolvedValueOnce(response(list)).mockResolvedValueOnce(response(task))
+  await click(byId('linked-read-0'))
+  await ready('linked-update')
+  expect(top().textContent).not.toContain('「復元」')
+})

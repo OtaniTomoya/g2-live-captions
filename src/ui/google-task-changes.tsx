@@ -265,9 +265,17 @@ export function TaskChanges({ generation, close }: { generation: string; close: 
           {value?.length === 0 && <Hint>連携済みのタスクはありません。</Hint>}
           {value?.map((pair, index) => {
             const write = pair.link.write
+            const comparable = local(pair) !== 'missing'
             return (
               <div key={pair.link.stamp}>
                 {detail(pair)}
+                {!comparable && (
+                  <Hint>
+                    {pair.row.status.startsWith('dismissed')
+                      ? '対象外です。比較するには「やること」の「対象外」で「復元」を押してください。'
+                      : '比較できません。「やること」で内容を確認してください。'}
+                  </Hint>
+                )}
                 {write ? (
                   <>
                     <Hint>結果が未確認です。{write.result === 'deleted' ? '両方から削除' : '送信した内容'}</Hint>
@@ -278,7 +286,8 @@ export function TaskChanges({ generation, close }: { generation: string; close: 
                     )}
                     {write.revision !== pair.row.revision ? (
                       <Hint>
-                        送信後に端末で編集したため、結果を反映できません。Google側の状態を確認し、未確認の記録を解除してから「Googleと比較」を押してください。
+                        送信後に端末で編集したため、結果を反映できません。Google側の状態を確認し、未確認の記録を解除してください。
+                        {comparable && '解除後に「Googleと比較」を押してください。'}
                       </Hint>
                     ) : (
                       <ion-button
@@ -299,7 +308,7 @@ export function TaskChanges({ generation, close }: { generation: string; close: 
                     </ion-button>
                   </>
                 ) : (
-                  local(pair) !== 'missing' && (
+                  comparable && (
                     <ion-button
                       disabled={busy}
                       data-testid={'linked-read-' + index}
