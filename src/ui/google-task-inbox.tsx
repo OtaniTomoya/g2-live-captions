@@ -12,7 +12,15 @@ type Reader = ReturnType<typeof googleTaskItems>
 type Page = Exclude<Awaited<ReturnType<Reader['load']>>, { error: string }>
 type Preview = NonNullable<Awaited<ReturnType<typeof reviewImport>>>
 type Batch = { selection: Selection; reader: Reader; page: Page }
-const labels = { createLocal: '端末に追加', updateLocal: '端末を更新', deleteLocal: '端末から削除', same: '一致を記録' }
+const labels = {
+  pending: '送信結果が未確認です',
+  conflict: '変更が競合しています',
+  upload: '端末からの送信が必要です',
+  createLocal: '端末に追加',
+  updateLocal: '端末を更新',
+  deleteLocal: '端末から削除',
+  same: '一致を記録',
+}
 function Summary({ value }: { value: Observation }) {
   if (typeof value === 'string') return <Hint>{value === 'deleted' ? '削除済み' : '確認できません'}</Hint>
   return (
@@ -68,13 +76,15 @@ export function TaskInbox({ generation, close }: { generation: string; close: ()
     const selected = await selection()
     const token = await client.token(signal)
     await selection()
-    const reader =
-      previous?.reader ??
-      googleTaskItems(
-        { account: selected.account, token, settings, signal, current: () => active() && client.validAccess(token) },
-        selected.list,
-      )
-    const page = await (previous?.page.next ?? reader.load)()
+    const source = {
+      account: selected.account,
+      token,
+      settings,
+      signal,
+      current: () => active() && client.validAccess(token),
+    }
+    const reader = googleTaskItems(source, selected.list)
+    const page = await (previous?.page.next ? previous.page.next(source) : reader.load())
     if (!active()) return
     if ('error' in page) {
       if (page.error === 'access') client.rejectAccess()
@@ -121,6 +131,7 @@ export function TaskInbox({ generation, close }: { generation: string; close: ()
     show(action)
   }
   async function approve(action: Preview) {
+    if (!action.apply) return
     const remove = action.kind === 'deleteLocal'
     const accepted = await overlays.confirm({
       header: labels[action.kind] + 'しますか？',
@@ -163,19 +174,32 @@ export function TaskInbox({ generation, close }: { generation: string; close: ()
               </ion-item>
             </>
           )}
+          {preview.detail && (
+            <Hint>
+              {preview.detail.category}　{preview.detail.urgent ? '緊急' : '通常'}　
+              {preview.detail.minute ? '議事録から登録' : '個別に登録'}
+              <br />
+              登録日時　{new Date(preview.detail.createdAt).toLocaleString('ja-JP')}
+            </Hint>
+          )}
+          {preview.kind === 'conflict' && <Hint>両方の内容を確認してください。自動で上書きしません。</Hint>}
+          {preview.kind === 'pending' && <Hint>先に送信結果を確認してください。</Hint>}
+          {preview.kind === 'upload' && <Hint>端末の変更があるため取り込めません。送信機能はまだ利用できません。</Hint>}
           <Hint>Google の内容</Hint>
           <ion-item>
             <Summary value={preview.incoming} />
           </ion-item>
           {preview.scheduled && <Hint>Google に予定日があります。</Hint>}
-          <ion-button
-            data-testid="tasks-apply"
-            disabled={busy}
-            color={preview.kind === 'deleteLocal' ? 'danger' : 'primary'}
-            onClick={() => run(() => approve(preview))}
-          >
-            {labels[preview.kind]}
-          </ion-button>
+          {preview.apply && (
+            <ion-button
+              data-testid="tasks-apply"
+              disabled={busy}
+              color={preview.kind === 'deleteLocal' ? 'danger' : 'primary'}
+              onClick={() => run(() => approve(preview))}
+            >
+              {labels[preview.kind]}
+            </ion-button>
+          )}
           <ion-button fill="clear" disabled={busy} onClick={() => show(undefined)}>
             一覧に戻る
           </ion-button>

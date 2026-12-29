@@ -18,7 +18,7 @@ const page = z.object({
 })
 export type Item = NonNullable<Awaited<ReturnType<typeof googleTaskObservation>>>
 type Result<T> = Promise<T | { error: Failure }>
-type Page = { items: Item[]; unsupported: number; incomplete: boolean; next?: () => Result<Page> }
+type Page = { items: Item[]; unsupported: number; incomplete: boolean; next?: (renewed?: Source) => Result<Page> }
 const fields = 'id,kind,etag,title,status,due,deadline,deleted,assignmentInfo'
 export function googleTaskItems(source: Source, list: string) {
   const { live, unsafe, get, failure } = taskReader(source)
@@ -44,7 +44,16 @@ export function googleTaskItems(source: Source, list: string) {
       return failure(error)
     }
   }
-  async function load(cursor?: string, seen = new Set<string>(), tokens = new Set<string>()): Result<Page> {
+  async function load(
+    cursor?: string,
+    seen = new Set<string>(),
+    tokens = new Set<string>(),
+    access = source,
+  ): Result<Page> {
+    if (access.account !== source.account || access.signal !== source.signal || access.settings !== source.settings)
+      return { error: 'cancelled' }
+    const { live, get, unsafe, failure } = taskReader(access)
+    const { token } = access
     try {
       const path = url()
       path.search = new URLSearchParams({
@@ -55,6 +64,7 @@ export function googleTaskItems(source: Source, list: string) {
         showAssigned: 'false',
         fields: 'kind,nextPageToken,items(' + fields + ')',
       }).toString()
+      if (cursor && unsafe(cursor)) throw 'unsafe'
       if (cursor) path.searchParams.set('pageToken', cursor)
       const result = page.parse(await get(path.href))
       const ids = new Set(seen)
@@ -74,7 +84,9 @@ export function googleTaskItems(source: Source, list: string) {
         items,
         unsupported: result.items.length - items.length,
         incomplete,
-        ...(next && !incomplete ? { next: () => load(next, ids, new Set(tokens).add(next)) } : {}),
+        ...(next && !incomplete
+          ? { next: (renewed = access) => load(next, ids, new Set(tokens).add(next), renewed) }
+          : {}),
       }
     } catch (error) {
       return failure(error)

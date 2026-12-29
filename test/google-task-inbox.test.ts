@@ -2,7 +2,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { TASKS_SCOPE } from '../src/calendar-connection'
+import { googleTasksClient, TASKS_SCOPE } from '../src/calendar-connection'
 import { newResetId } from '../src/config'
 import { TASKS_WORKERS } from '../src/providers'
 import { $, click, configured, disabled, harness, settle, top } from './helpers/ui'
@@ -198,4 +198,66 @@ it('drops a denied bearer during approval without retrying before the user reque
   await ready('tasks-load')
   expect(send.mock.calls[3]?.[0]).toBe(origin + '/refresh')
   expect(send.mock.calls[4]?.[1]?.headers).toEqual({ Authorization: 'Bearer replacement-access' })
+})
+it.each(['conflict', 'upload', 'pending'])('distinguishes %s without offering a destructive action', async (reason) => {
+  const h = await preview()
+  await apply(task)
+  const local = (await h.db.tasks.toArray())[0]!
+  if (reason === 'pending')
+    await h.db.taskLinks.update(local.id, { write: { id: crypto.randomUUID(), revision: 1, result: 'deleted' } })
+  else await h.db.tasks.update(local.id, { title: '端末の変更', revision: 2 })
+  const remote = reason === 'conflict' ? { ...task, title: '先方の変更', etag: '"new"' } : task
+  send.mockResolvedValueOnce(response({ kind: 'tasks#tasks', items: [remote] }))
+  await click(byId('tasks-load'))
+  await ready('task-incoming-0')
+  await click(byId('task-incoming-0'))
+  await vi.waitFor(() =>
+    expect(top().textContent).toContain(
+      reason === 'conflict' ? '変更が競合' : reason === 'upload' ? '送信が必要' : '送信結果が未確認',
+    ),
+  )
+  if (reason === 'conflict') {
+    expect(top().textContent).toContain('端末の変更')
+    expect(top().textContent).toContain('先方の変更')
+  }
+  expect(top().querySelector('[data-testid="tasks-apply"]')).toBeNull()
+})
+it('shows local-only details before removing an otherwise indistinguishable task', async () => {
+  const h = await preview()
+  await apply(task)
+  const local = (await h.db.tasks.toArray())[0]!
+  await h.db.tasks.update(local.id, { category: '仕事', urgent: true, revision: 2 })
+  await view(task)
+  await apply(task)
+  await view({ kind: task.kind, id: task.id, deleted: true, etag: '"gone"' })
+  expect(top().textContent).toContain('仕事')
+  expect(top().textContent).toContain('緊急')
+  expect(top().textContent).toContain('登録日時')
+})
+it('continues an existing cursor with a renewed grant', async () => {
+  const h = await page(true)
+  await h.db.taskSelections.put({
+    service: 'google',
+    list: 'work',
+    account: record.generation,
+    generation: crypto.randomUUID(),
+    importStamp: crypto.randomUUID(),
+  })
+  await ready('tasks-inbox')
+  await click(byId('tasks-inbox'))
+  send
+    .mockResolvedValueOnce(response(token))
+    .mockResolvedValueOnce(response({ kind: 'tasks#tasks', nextPageToken: 'cursor' }))
+  await click(byId('tasks-load'))
+  await ready('tasks-load')
+  googleTasksClient(h.env.store).rejectAccess()
+  send
+    .mockResolvedValueOnce(response({ ...token, access: 'renewed' }))
+    .mockResolvedValueOnce(response({ kind: 'tasks#tasks', items: [task] }))
+  await click(
+    Array.from(top().querySelectorAll('ion-button')).find((b) => b.textContent === '次のページ') as HTMLElement,
+  )
+  await ready('task-incoming-0')
+  expect(String(send.mock.calls[3]?.[0])).toContain('pageToken=cursor')
+  expect(send.mock.calls[3]?.[1]?.headers).toEqual({ Authorization: 'Bearer renewed' })
 })
