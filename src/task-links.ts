@@ -39,12 +39,13 @@ async function forgetLinks(db: AppDB, old: Selection) {
 export function resetTaskConnections(db: AppDB) {
   return db.transaction(
     'rw',
-    [db.todoistEpoch, db.googleTasksEpoch, db.taskSelections, db.taskLinks, db.deletion],
+    [db.caldavEpoch, db.todoistEpoch, db.googleTasksEpoch, db.taskSelections, db.taskLinks, db.deletion],
     async () => {
       if (await db.deletion.get('all')) throw new TaskExpired()
       await db.taskLinks.clear()
       await db.taskSelections.clear()
       await db.todoistEpoch.put({ id: 'current', revision: null })
+      await db.caldavEpoch.put({ id: 'current', revision: null })
       await db.googleTasksEpoch.put({ id: 'current', revision: null })
     },
   )

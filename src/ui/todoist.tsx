@@ -1,5 +1,15 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { type Settings, todoistKeyConflict, todoistToken } from '../config'
+import { discoverTasks } from '../caldav-discovery'
+import {
+  caldavKeyConflict,
+  caldavPassword,
+  containsStoredKey,
+  type Settings,
+  todoistKeyConflict,
+  todoistToken,
+} from '../config'
+import { caldavAccount } from '../personal-task-account'
+import { caldavOrigin } from '../providers'
 import { reviewChoice } from '../task-choice'
 import { todoistCurrent } from '../todoist-account'
 import { probeTodoist } from '../todoist-projects'
@@ -20,56 +30,90 @@ const errors = {
   changed: 'プロジェクトが変わりました。やり直してください。',
   cancelled: '設定が変わったため中断しました。アプリを開き直してください。',
 }
-export function TodoistPage() {
+export function TodoistPage({ caldav = false }: { caldav?: boolean }) {
   const { settings } = useData()
   const { controller } = useEnv()
   const [editing, set] = useState<Settings>()
-  const account = settings.todoist
+  const account = caldav ? settings.caldav : settings.todoist
+  const site = caldavOrigin()
+  const attr = caldav ? 'data-caldav' : 'data-todoist'
   return (
-    <Page title="Todoist" back>
+    <Page title={caldav ? 'CalDAV タスク' : 'Todoist'} back>
       <ion-list inset>
-        <ion-list-header>個人アカウント</ion-list-header>
-        {account ? <Status key={account.generation} generation={account.generation} /> : <Hint>未連携です。</Hint>}
+        <ion-list-header>{caldav ? 'タスク専用アカウント' : '個人アカウント'}</ion-list-header>
+        {account ? (
+          <Status
+            caldav={caldav}
+            wrongSite={caldav && site !== settings.caldav?.origin}
+            key={account.generation}
+            generation={account.generation}
+          />
+        ) : (
+          <Hint>未連携です。</Hint>
+        )}
         {controller.demo ? (
           <Hint>デモでは連携できません。</Hint>
+        ) : caldav && !site && !account ? (
+          <Hint>専用の接続先が設定されていません。</Hint>
         ) : settings.privateMode && !account ? (
           <Hint>プライベートモード中は連携できません。</Hint>
         ) : editing === settings ? (
-          <Editor settings={settings} close={() => set(undefined)} />
+          <Editor caldav={caldav} site={site} settings={settings} close={() => set(undefined)} />
         ) : (
           <ion-button
             expand="block"
             fill="outline"
-            data-todoist={account ? 'disconnect' : 'setup'}
+            {...{ [attr]: account ? 'disconnect' : 'setup' }}
             onClick={() => set(settings)}
           >
             {account ? '連携を解除する' : '連携を設定する'}
           </ion-button>
         )}
       </ion-list>
-      {account && !settings.privateMode && !controller.demo && editing !== settings && (
+      {caldav &&
+        account &&
+        settings.caldav?.origin === site &&
+        !settings.privateMode &&
+        !controller.demo &&
+        editing !== settings && <CaldavLists key={account.generation} account={account.generation} />}
+      {!caldav && account && !settings.privateMode && !controller.demo && editing !== settings && (
         <Projects key={account.generation} account={account.generation} />
       )}
     </Page>
   )
 }
-function Status({ generation }: { generation: string }) {
+function Status({ generation, caldav, wrongSite }: { generation: string; caldav: boolean; wrongSite: boolean }) {
   const { store } = useEnv()
-  const { value, notice } = useRecords(() => todoistCurrent(store.db, generation), undefined, true)
+  const { value, notice } = useRecords(
+    () => (caldav ? caldavAccount.current : todoistCurrent)(store.db, generation),
+    undefined,
+    true,
+  )
   return (
     <>
       {notice}
       <Hint>
         {value === undefined
           ? '連携情報を確認しています。'
-          : value
+          : value && !wrongSite
             ? '連携済みです。'
             : '連携が無効です。解除してから連携し直してください。'}
       </Hint>
     </>
   )
 }
-function Editor({ settings, close }: { settings: Settings; close: () => void }) {
+function Editor({
+  settings,
+  close,
+  caldav,
+  site,
+}: {
+  settings: Settings
+  close: () => void
+  caldav: boolean
+  site: string | undefined
+}) {
+  const attr = caldav ? 'data-caldav' : 'data-todoist'
   const { store } = useEnv()
   const { anchor, active, signal, lock } = useExport(settings, close, () => {})
   const draft = useRef('')
@@ -83,7 +127,7 @@ function Editor({ settings, close }: { settings: Settings; close: () => void }) 
   const [valid, validate] = useState(false)
   const [agreed, agree] = useState(false)
   const [message, say] = useState('')
-  const remove = !!settings.todoist
+  const remove = caldav ? !!settings.caldav : !!settings.todoist
   useLayoutEffect(() => clear, [])
   async function perform() {
     if (!active() || running.current || (!remove && (!agreed || !valid || settings.privateMode))) return
@@ -96,6 +140,42 @@ function Editor({ settings, close }: { settings: Settings; close: () => void }) 
     say('')
     try {
       const generation = crypto.randomUUID()
+      if (caldav) {
+        if (!remove) {
+          if (!site || site !== caldavOrigin() || caldavKeyConflict(token, settings))
+            return say('接続先と専用パスワードを確認してください。')
+          let failed = false
+          const result = await discoverTasks({
+            origin: site,
+            password: token,
+            active,
+            signal,
+            unsafe: (v) => containsStoredKey(v, settings),
+            authorized: () =>
+              store.verifyCaldav(settings).catch(() => {
+                failed = true
+                return false
+              }),
+          })
+          if (!active()) return
+          if ('error' in result) {
+            say(
+              failed
+                ? '端末の設定を読み取れません。アプリを開き直してください。'
+                : result.error === 'access'
+                  ? '専用パスワードまたは権限を確認してください。'
+                  : result.error === 'cancelled'
+                    ? errors.cancelled
+                    : result.error === 'unsafe'
+                      ? '専用パスワードと接続先を確認してください。'
+                      : '通信環境とサーバーの応答を確認してください。',
+            )
+            return
+          }
+        }
+        await store.updateCaldav(settings, remove ? null : { generation, apiKey: token, origin: site! }, active)
+        return
+      }
       if (!remove) {
         let readFailed = false
         const result = await probeTodoist({
@@ -129,22 +209,31 @@ function Editor({ settings, close }: { settings: Settings; close: () => void }) 
     <div ref={anchor}>
       {remove ? (
         <Hint>
-          この端末のトークンとプロジェクトの選択、タスクの対応付けを削除します。結果が未確認の操作は照合できなくなります。端末とTodoistのタスクは残ります。トークンはTodoistで別途失効させてください。
+          {caldav
+            ? 'この端末のパスワード、リストの選択、タスクの対応付けを削除します。未確認の操作は照合できなくなります。端末とサーバーのタスクは残ります。専用パスワードはサーバーで別途失効させてください。'
+            : 'この端末のトークンとプロジェクトの選択、タスクの対応付けを削除します。結果が未確認の操作は照合できなくなります。端末とTodoistのタスクは残ります。トークンはTodoistで別途失効させてください。'}
         </Hint>
       ) : (
         <>
-          <Hint>
-            個人用APIトークンは選んだプロジェクト以外のタスクも読み書き・削除できる強い権限を持ちます。接続確認で
-            api.todoist.com
-            からプロジェクト一覧を取得し、成功するとトークンをこの端末に保存します。失効はTodoistで行ってください。
-          </Hint>
+          {caldav ? (
+            <Hint>
+              接続先は {site} です。タスク専用アカウント g2
+              のパスワードはタスクの読み書き・削除に使えるため、他のサービスと共有しないでください。接続確認ではリスト名と種類を取得し、成功すると専用パスワードをこの端末に保存します。
+            </Hint>
+          ) : (
+            <Hint>
+              個人用APIトークンは選んだプロジェクト以外のタスクも読み書き・削除できる強い権限を持ちます。接続確認で
+              api.todoist.com
+              からプロジェクト一覧を取得し、成功するとトークンをこの端末に保存します。失効はTodoistで行ってください。
+            </Hint>
+          )}{' '}
           {!busy && (
             <>
               <ion-item>
                 <ion-input
                   ref={input}
-                  data-todoist="token"
-                  label="個人用APIトークン"
+                  {...{ [attr]: 'token' }}
+                  label={caldav ? '専用パスワード' : '個人用APIトークン'}
                   labelPlacement="stacked"
                   type="password"
                   autocomplete="off"
@@ -157,17 +246,29 @@ function Editor({ settings, close }: { settings: Settings; close: () => void }) 
                       clear()
                       agree(false)
                       validate(false)
-                      say('改行を含めずにトークンだけを貼り付けてください。')
+                      say(
+                        caldav
+                          ? '改行を含めずに専用パスワードを貼り付けてください。'
+                          : '改行を含めずにトークンだけを貼り付けてください。',
+                      )
                     }
                   }}
                   onionInput={(e: Event) => {
                     if (!active() || running.current) return
                     const value = evValue(e)
-                    const ok = todoistToken.safeParse(value).success && !todoistKeyConflict(value, settings)
+                    const ok = caldav
+                      ? caldavPassword.safeParse(value).success && !caldavKeyConflict(value, settings)
+                      : todoistToken.safeParse(value).success && !todoistKeyConflict(value, settings)
                     draft.current = ok ? value : ''
                     validate(ok)
                     agree(false)
-                    say(!value || ok ? '' : '他の連携に使っていない半角英数字32〜128文字のトークンを入力してください。')
+                    say(
+                      !value || ok
+                        ? ''
+                        : caldav
+                          ? '他の連携に使っていない g2cal_ で始まる49文字の専用パスワードを入力してください。'
+                          : '他の連携に使っていない半角英数字32〜128文字のトークンを入力してください。',
+                    )
                   }}
                 />
               </ion-item>
@@ -175,7 +276,7 @@ function Editor({ settings, close }: { settings: Settings; close: () => void }) 
                 <ion-checkbox
                   checked={agreed}
                   disabled={!valid}
-                  data-todoist="consent"
+                  {...{ [attr]: 'consent' }}
                   onionChange={(e: Event) => {
                     if (active() && !running.current && valid) agree(evChecked(e))
                   }}
@@ -190,7 +291,7 @@ function Editor({ settings, close }: { settings: Settings; close: () => void }) 
       {message && <Hint>{message}</Hint>}
       <ion-button
         expand="block"
-        data-todoist={remove ? 'forget' : 'connect'}
+        {...{ [attr]: remove ? 'forget' : 'connect' }}
         color={remove ? 'danger' : 'primary'}
         disabled={busy || (!remove && (!valid || !agreed))}
         onClick={() => void perform()}
@@ -300,6 +401,46 @@ function Projects({ account }: { account: string }) {
             プロジェクトの設定
           </ion-button>
         </>
+      )}
+      {message && <Hint>{message}</Hint>}
+    </ion-list>
+  )
+}
+function CaldavLists({ account }: { account: string }) {
+  const { store } = useEnv()
+  const { value, notice } = useRecords(
+    async () => ((await caldavAccount.current(store.db, account)) ? reviewChoice(store.db, account, 'caldav') : null),
+    undefined,
+    true,
+  )
+  const [open, set] = useState(false)
+
+  const [message, say] = useState('')
+  if (!value) return notice
+  return (
+    <ion-list inset>
+      <ion-list-header>タスク専用リスト</ion-list-header>
+      <Hint>{value.list ? '選択済みです。一覧で確認できます。' : '未選択です。'}</Hint>
+      {open ? (
+        <Picker
+          review={value}
+          close={() => set(false)}
+          done={(text) => {
+            set(false)
+            say(text)
+          }}
+        />
+      ) : (
+        <ion-button
+          expand="block"
+          data-testid="lists-open"
+          onClick={() => {
+            say('')
+            set(true)
+          }}
+        >
+          リストの設定
+        </ion-button>
       )}
       {message && <Hint>{message}</Hint>}
     </ion-list>

@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { discoverTasks } from '../caldav-discovery'
 import { googleTasksClient } from '../calendar-connection'
+import { containsStoredKey } from '../config'
 import { googleTaskLists } from '../google-task-lists'
 import { type ChoiceReview, commitChoice } from '../task-choice'
 import { todoistProjects } from '../todoist-projects'
@@ -40,14 +42,18 @@ export function Picker({
   const [busy, wait] = useState(false)
   const running = useRef(false)
   const todoist = review.service === 'todoist'
-  const provider = todoist ? 'Todoist' : 'Google'
+  const caldav = review.service === 'caldav'
+  const provider = caldav ? 'CalDAV' : todoist ? 'Todoist' : 'Google'
   const label = todoist ? 'プロジェクト' : 'リスト'
   const errors = failures(provider, label)
-  const client = todoist ? undefined : googleTasksClient(store)
+  const client = todoist || caldav ? undefined : googleTasksClient(store)
   const { account } = review
   const current = () =>
-    active() && !settings.privateMode && (todoist ? settings.todoist : settings.googleTasks)?.generation === account
+    active() &&
+    !settings.privateMode &&
+    (caldav ? settings.caldav : todoist ? settings.todoist : settings.googleTasks)?.generation === account
   async function verified() {
+    if (caldav) return current() && (await store.verifyCaldav(settings)) && current()
     if (todoist) return current() && (await store.verifyTodoist(settings)) && current()
     const record = settings.googleTasks
     return current() && !!record && (await store.verifyCalendar(record, 'googleTasks')) && current()
@@ -76,6 +82,38 @@ export function Picker({
   }
   async function load(next?: Page['next']) {
     if (!(await verified())) throw Error()
+    if (caldav) {
+      const row = settings.caldav
+      if (!row) throw Error()
+      const read = (list?: string) =>
+        discoverTasks(
+          {
+            origin: row.origin,
+            password: row.apiKey,
+            signal,
+            active: current,
+            authorized: verified,
+            unsafe: (v) => containsStoredKey(v, settings),
+          },
+          list,
+        )
+      const result = await read()
+      if (!current()) return
+      if ('error' in result) return failed(result.error === 'failed' ? 'unavailable' : result.error)
+      const items = result.lists.map(({ id, name, position }) => ({
+        position,
+        title: name,
+        matches: (selected?: string) => selected === id,
+        async confirm() {
+          const fresh = await read(id)
+          if ('error' in fresh) return { error: fresh.error === 'failed' ? ('changed' as const) : fresh.error }
+          if (fresh.lists[0]?.name !== name || fresh.lists[0].id !== id) return { error: 'changed' as const }
+          return { account, list: id }
+        },
+      }))
+      show({ items, incomplete: false, unsupported: 0 })
+      return
+    }
     let fetchPage = next
     if (!fetchPage && !client) {
       if (!settings.todoist) throw Error()
@@ -126,7 +164,7 @@ export function Picker({
       !current()
     )
       return
-    if ((item || todoist) && !(await verified())) throw Error()
+    if ((item || todoist || caldav) && !(await verified())) throw Error()
     const choice = item ? await item.confirm() : null
     if (!current()) return
     if (choice && 'error' in choice) return failed(choice.error)
@@ -149,6 +187,11 @@ export function Picker({
       </ion-button>
       {busy && <Hint>処理中…</Hint>}
       {message && <Hint>{message}</Hint>}
+      {page && caldav && (
+        <Hint>
+          タスク専用リストだけを表示します。同名で区別できない場合はサーバーで名前を変更して再取得してください。
+        </Hint>
+      )}
       {page && (
         <>
           {'unsupported' in page && page.unsupported > 0 && (

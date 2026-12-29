@@ -373,3 +373,15 @@ it.each([null, crypto.randomUUID()])(
     expect(await target.sessions.get(id)).toBeDefined()
   },
 )
+it.each([null, crypto.randomUUID()])(
+  '§262 restores history without importing or replacing the local CalDAV generation %#',
+  async (revision) => {
+    const original = crypto.randomUUID()
+    await db.caldavEpoch.put({ id: 'current', revision: original })
+    await target.caldavEpoch.put({ id: 'current', revision })
+    expect(new TextDecoder().decode((await run()).bytes)).not.toContain(original)
+    await restore()
+    expect((await target.caldavEpoch.get('current'))?.revision).toBe(revision)
+    expect(await target.sessions.get(id)).toBeDefined()
+  },
+)

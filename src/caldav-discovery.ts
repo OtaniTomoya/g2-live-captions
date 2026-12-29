@@ -1,10 +1,10 @@
-import { z } from 'zod'
 import { listProperties, taskCollections } from './caldav-lists'
+import { caldavPassword } from './config'
 import { abortable } from './llm/client'
 import { caldavOrigin } from './providers'
 import { limitedBody } from './search'
 import { SECRET_FORMATS } from './secret-formats'
-export const taskPassword = z.string().regex(/^g2cal_[A-Za-z0-9_-]{43}$/)
+
 type Source = {
   origin: string
   password: string
@@ -21,7 +21,7 @@ export async function discoverTasks(
   const live = () => !deadline.aborted && active() && origin === caldavOrigin()
   const current = async () => live() && (await abortable(authorized(origin, password), deadline)) && live()
   try {
-    if (!taskPassword.safeParse(password).success || !live()) return { error: 'unsafe' as const }
+    if (!caldavPassword.safeParse(password).success || !live()) return { error: 'unsafe' as const }
     const encoded = btoa('g2:' + password)
     const hidden = (s: string) =>
       s.includes(password) || s.includes(encoded) || SECRET_FORMATS.some((re) => s.search(re) >= 0) || unsafe(s)

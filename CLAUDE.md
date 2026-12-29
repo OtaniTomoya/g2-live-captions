@@ -284,3 +284,6 @@ module.
 - §260 src/todoist-edit.ts, src/todoist-projects.ts and src/ui/todoist-linked.tsx handle explicit title and deadline edits and recovery. See test/todoist-edit{,-ui}.test.ts.
 
 - §261 src/caldav-discovery.ts and src/caldav-lists.ts discover task-only collections on the isolated CALDAV_ORIGINS destination. See test/caldav-lists.test.ts.
+
+- §262 src/personal-task-account.ts shares generation checks between Todoist and CalDAV. src/ui/store.ts and src/config.ts enforce credential separation and readback. See test/caldav-{account,store,cross}.test.ts.
+- §§263–264 src/ui/todoist.tsx, src/task-choice.ts and src/ui/task-picker.tsx handle phone setup and confirmed CalDAV collection selection. See test/caldav-{ui,picker}.test.ts.
