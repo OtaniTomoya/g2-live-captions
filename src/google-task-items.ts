@@ -8,7 +8,7 @@ export const googleId = z
   .string()
   .regex(/^[A-Za-z0-9_-]{1,512}$/)
   .refine((s) => !SECRET_FORMATS.some((pattern) => s.search(pattern) >= 0))
-const page = z.object({
+export const googlePage = z.object({
   kind: z.literal('tasks#tasks'),
   items: z
     .array(z.looseObject({ id: googleId }))
@@ -22,7 +22,7 @@ const page = z.object({
 export type Item = NonNullable<Awaited<ReturnType<typeof googleTaskObservation>>>
 type Result<T> = Promise<T | { error: Failure }>
 type Page = { items: Item[]; unsupported: number; incomplete: boolean; next?: (renewed?: Source) => Result<Page> }
-const fields = 'id,kind,etag,title,status,due,deadline,deleted,assignmentInfo'
+export const googleFields = 'id,kind,etag,title,status,due,deadline,deleted,assignmentInfo'
 export function googleTaskItems(source: Source, list: string) {
   const { live, unsafe, get, failure } = taskReader(source)
   const { token, settings } = source
@@ -38,7 +38,7 @@ export function googleTaskItems(source: Source, list: string) {
   async function read(remote: string): Result<Item> {
     try {
       const path = url(remote)
-      path.searchParams.set('fields', fields)
+      path.searchParams.set('fields', googleFields)
       const item = await googleTaskObservation(await get(path.href), settings, token)
       if (!live()) throw 'cancelled'
       if (!item || item.remote !== remote) throw 'changed'
@@ -65,11 +65,11 @@ export function googleTaskItems(source: Source, list: string) {
         showHidden: 'true',
         showDeleted: 'true',
         showAssigned: 'false',
-        fields: 'kind,nextPageToken,items(' + fields + ')',
+        fields: 'kind,nextPageToken,items(' + googleFields + ')',
       }).toString()
       if (cursor && unsafe(cursor)) throw 'unsafe'
       if (cursor) path.searchParams.set('pageToken', cursor)
-      const result = page.parse(await get(path.href))
+      const result = googlePage.parse(await get(path.href))
       const ids = new Set(seen)
       const items: Item[] = []
       for (const row of result.items) {
