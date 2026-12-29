@@ -19,6 +19,7 @@ import { AgentsPage } from './agents'
 import { AudioSettings } from './audio-archive'
 import { BackupManager } from './backup-manager'
 import { CalendarPage } from './calendar'
+import { CheslyPage } from './chesly'
 import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { DashboardSettings } from './dashboard-settings'
 import { errorText, useController, useData, useEnv } from './env'
@@ -181,6 +182,9 @@ export function SettingsPage() {
         <ion-item button={true} detail={true} onClick={go(<CalendarPage tasks />)} data-testid="nav-googleTasks">
           <ion-label>Google Tasks</ion-label>
           <ion-note slot="end">{settings.googleTasks ? '連携情報あり' : '未連携'}</ion-note>
+        </ion-item>
+        <ion-item button detail onClick={go(<CheslyPage />)} data-testid="nav-chesly">
+          <ion-label>受信箱（Chesly）</ion-label>
         </ion-item>
         <ion-item button detail onClick={go(<TessiePage />)} data-testid="nav-tessie">
           <ion-label>車両の状態（Tessie）</ion-label>

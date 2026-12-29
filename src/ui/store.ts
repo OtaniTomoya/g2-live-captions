@@ -160,6 +160,7 @@ function sameCaldav(a: Settings['caldav'], b: Settings['caldav']) {
 }
 function samePersonal(a: Settings, b: Settings) {
   return (
+    JSON.stringify(a.chesly) === JSON.stringify(b.chesly) &&
     JSON.stringify(a.home) === JSON.stringify(b.home) &&
     sameCaldav(a.caldav, b.caldav) &&
     sameTodoist(a.todoist, b.todoist)
@@ -188,12 +189,29 @@ export class AppStore {
         JSON.stringify(SettingsSchema.parse({ ...settings, ...this.startupOverrides }))
     )
   }
+  private async connectionCurrent(settings: Settings, unlink = false) {
+    return (
+      (await this.vaultSettingsCurrent(settings)) &&
+      !(unlink ? await this.db.deletion.get('all') : await this.db.deletion.count()) &&
+      !this.deletion &&
+      settings === this.data.settings
+    )
+  }
   updateVaultConnection(expected: Settings, active: () => boolean, fn: (s: Settings) => Settings) {
+    let next: Settings
     return this.writeSettings(
-      fn,
+      () => next,
       false,
       async () => {
-        if (!(await this.vaultSettingsCurrent(expected)) || !active()) throw new ExpiredScreen()
+        if (!active() || expected !== this.data.settings) throw new ExpiredScreen()
+        next ??= fn(expected)
+        const unlink =
+          expected.privateMode &&
+          (['chesly', 'home', 'webdav', 'obsidian'] as const).some(
+            (k) =>
+              expected[k] && next[k] === null && JSON.stringify({ ...expected, [k]: null }) === JSON.stringify(next),
+          )
+        if (!(await this.connectionCurrent(expected, unlink)) || !active()) throw new ExpiredScreen()
       },
       active,
     )
@@ -488,7 +506,11 @@ export class AppStore {
             throw error
           }
         } else
-          await this.persistSettings(next, tasksChanged || changed, next.home !== baseline.home ? active : undefined)
+          await this.persistSettings(
+            next,
+            tasksChanged || changed,
+            next.chesly !== baseline.chesly || next.home !== baseline.home ? active : undefined,
+          )
         if (tasksChanged && next.googleTasks) {
           const persisted = await loadSettings(this.kv, { verifyOnly: true })
           const saved = persisted.googleTasks
@@ -825,7 +847,7 @@ export class AppStore {
         )
       },
       vaultSettingsCurrent: async (settings: Settings) =>
-        active() && (await this.vaultSettingsCurrent(settings)) && active(),
+        active() && (await this.connectionCurrent(settings)) && active(),
       updateVaultConnection: (expected: Settings, current: () => boolean, fn: (s: Settings) => Settings) =>
         edit(() => this.updateVaultConnection(expected, () => active() && current(), fn)),
       verifyWebdav: (settings: Settings, service?: 'webdav' | 'obsidian') =>
