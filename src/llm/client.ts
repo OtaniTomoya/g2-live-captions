@@ -45,6 +45,7 @@ export interface LlmCall {
   readonly maxTokens: number
   /** End minutes must never resend the same speech (§18.2). */
   readonly singleAttempt?: boolean | 'history' | 'recap' | 'web' | 'references'
+  readonly authorizeFetch?: () => Promise<boolean>
   readonly meetingValid?: () => boolean
   readonly rejectRedirects?: boolean
   readonly onHistoryEffortRejected?: () => void
@@ -455,12 +456,23 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         maxRetries: 0,
         timeout: deadlineMs,
         logLevel: 'off',
-        fetch: call.meetingValid
-          ? (input, init) => {
-              if (!call.meetingValid?.()) throw new LlmError('aborted')
+        fetch: call.authorizeFetch
+          ? async (input, init) => {
+              if (
+                !(await abortable(call.authorizeFetch!(), signal)) ||
+                signal.aborted ||
+                init?.signal?.aborted ||
+                (call.meetingValid && !call.meetingValid())
+              )
+                throw new LlmError('aborted')
               return (opts.fetch ?? globalThis.fetch)(input, init)
             }
-          : opts.fetch,
+          : call.meetingValid
+            ? (input, init) => {
+                if (!call.meetingValid?.()) throw new LlmError('aborted')
+                return (opts.fetch ?? globalThis.fetch)(input, init)
+              }
+            : opts.fetch,
         defaultHeaders: key === null ? { Authorization: null } : undefined,
       })
       const reqOpts =

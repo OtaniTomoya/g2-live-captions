@@ -4,6 +4,7 @@ import { type Discovery, discoverChesly, listCheslyChats, listCheslyMessages } f
 import { queryInbox } from '../chesly-inboxes'
 import type { Chat, chatPage, messagePage } from '../chesly-messages'
 import type { Settings } from '../config'
+import { ThreadAsk } from './chesly-ask'
 import { currentInbox } from './chesly-grant'
 import { Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
@@ -129,7 +130,8 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
     <div ref={anchor} style={{ overflowWrap: 'anywhere' }}>
       <Hint>
         {live ? '会話開始時に許可した受信箱だけを表示します。' : '会話外では接続中の受信箱から選択できます。'}
-        一覧の取得時に Chesly で全受信箱の接続を確認します。本文はチャットを開いたときに取得します。AIには送りません。
+        一覧の取得時に Chesly
+        で全受信箱の接続を確認します。本文はチャットを開いたときに取得します。閲覧だけではAIに送りません。
       </Hint>
       {error && <WarnCard>{error}</WarnCard>}
       {view && (
@@ -156,20 +158,18 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
               {'chat' in view ? (
                 <>
                   <Hint>{view.chat.name ?? '名称なし'} ・ 最新25件まで</Hint>
-                  {view.page.rows.map((m) => (
-                    <ion-item key={m.id}>
-                      <ion-label class="ion-text-wrap">
-                        <p>
-                          {m.sender.is_me ? '自分' : '相手（' + (m.sender.name || '送信者不明') + '）'} ・{' '}
-                          {m.at ? new Date(m.at).toLocaleString('ja-JP') : '日時不明'}
-                          {m.edited ? ' ・ 編集済み' : ''}
-                        </p>
-                        {m.subject && <h2>{m.subject}</h2>}
-                        <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>
-                        {m.truncated && <p>一部省略</p>}
-                      </ion-label>
-                    </ion-item>
-                  ))}
+                  <ThreadAsk
+                    rows={view.page.rows}
+                    chat={view.chat}
+                    source={{
+                      settings,
+                      signal,
+                      current,
+                      verify,
+                      mode: live?.mode ?? null,
+                      inbox: { id: view.account.id, network: view.account.network },
+                    }}
+                  />
                 </>
               ) : (
                 <>

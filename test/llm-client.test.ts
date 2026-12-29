@@ -1332,7 +1332,7 @@ it.each([
 })
 
 it.each([true, false])('§145 refuses a speech credential in a summary model (registered %s)', async (registered) => {
-  const settings = settingsWith({ presetId: 'openai' })
+  const settings = structuredClone(settingsWith({ presetId: 'openai' }))
   const other = 'synthetic-speech-credential'
   settings.sttProviders[0]!.endpoint.apiKey = other
   settings.llmUse.summary.model = registered ? other : 'ab'.repeat(20)
@@ -1342,3 +1342,29 @@ it.each([true, false])('§145 refuses a speech credential in a summary model (re
   expect(f.calls()).toBe(0)
   expect(transport.preflight('summary')).toBe('config')
 })
+
+it.each(['chat', 'responses'] as const)(
+  '§286 %s verifies inbox permission immediately before dispatch',
+  async (apiStyle) => {
+    for (const state of ['expired', 'allowed', 'abort', 'failure']) {
+      const f = fakeFetch(() => json({ error: { message: 'Unsupported reasoning effort' } }, 400))
+      const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle }), { fetch: f.fn })
+      const lifetime = new AbortController()
+      expect(t.preflight('actions')).toBeFalsy()
+      const authorizeFetch = vi.fn(async () => {
+        await Promise.resolve()
+        if (state === 'abort') lifetime.abort()
+        if (state === 'failure') throw Error()
+        return state !== 'expired'
+      })
+      await expect(
+        t.complete(
+          { ...textCall, kind: 'action', use: 'actions', singleAttempt: 'history', authorizeFetch },
+          lifetime.signal,
+        ),
+      ).rejects.toBeInstanceOf(LlmError)
+      expect(authorizeFetch).toHaveBeenCalledOnce()
+      expect(f.calls()).toBe(state === 'allowed' ? 1 : 0)
+    }
+  },
+)
