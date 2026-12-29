@@ -1031,10 +1031,11 @@ describe('設定 > モード', () => {
     expect(toggle.hasAttribute('checked')).toBe(false)
     await ion(toggle, 'ionChange', { checked: true })
     await click($('[data-testid="save-mode"]'))
+    await vi.waitFor(() => expect(h.store.get().modes.find((m) => m.id === 'conversation')?.useReferences).toBe(true))
     expect((await h.db.modes.get('conversation'))?.useReferences).toBe(true)
     await click($('[data-testid="duplicate-mode"]'))
     await click($('[data-testid="save-mode"]'))
-    expect(h.store.get().modes.find((m) => !m.builtin)?.useReferences).toBe(false)
+    await vi.waitFor(() => expect(h.store.get().modes.find((m) => !m.builtin)?.useReferences).toBe(false))
   })
   it.each(['allow', 'deny', 'cover'])('§217 vault permission %s', async (kind) => {
     const h = await openModes()
