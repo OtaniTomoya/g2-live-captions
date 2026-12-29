@@ -50,7 +50,7 @@ export async function submitWebdav(db: AppDB, request: Request, service: 'webdav
     vaultMarkdown(saved, settings) === markdown &&
     active()
   const deliver = async (attempt: string) => {
-    const current = async () => {
+    const checkPermission = async () => {
       if (!active() || !(await verify())) return false
       if (grant && !(await (service === 'obsidian' ? stillObsidian : stillDav)(db, grant, request))) return false
       return db.transaction('r', [db.deletion, db.vault, db.sessions, db.modes, epochs, grants], async () => {
@@ -80,6 +80,7 @@ export async function submitWebdav(db: AppDB, request: Request, service: 'webdav
         return !(await db.deletion.count()) && valid(await db.vault.get(note.id), attempt)
       })
     }
+    const current = grant ? () => checkPermission().catch(() => false) : checkPermission
     const result = await (service === 'webdav' ? webdav : obsidian)({
       automatic: !!grant,
       kind: 'note',
