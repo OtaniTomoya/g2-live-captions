@@ -1382,3 +1382,7 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 - 専用リストを選び「タスクの取り込み」を開く。自動取得せず「タスクを取得」で一覧と対象外件数を表示。完了済み・同じ件名の別タスク・日付期限を含む合成データで、一覧の位置と承認内容を照合する。
 - 取消では変更なし。承認すると「個人」「通常」で1件だけ追加する。再取得で同じ項目の完了・再開を1件ずつ承認し、重複しないことを確認。端末とサーバー双方の件名を変えると競合を表示して上書きしない。
 - 承認中に画面を閉じる、接続解除、リスト変更、プライベートモードへの移行をそれぞれ試し、確認表示が消え、遅れて応答しても反映しないことを確認。サーバーの内容はどの操作でも変わらない。
+
+### §268 CalDAV creation
+- Use an isolated task-only test server. Verify CORS for conditional PUT, 201 and readable ETag. Check the exact shared fields and absence of category, urgency and minutes. Refuse stale selections, renames, privacy and changed local revisions.
+- Drop the PUT response after creation. Restart and inspect the pending task. Confirm recovery via GET only and conditional reread. Test changed ETag, wrong UID, 412 and manual abandonment without remote mutation or local loss.

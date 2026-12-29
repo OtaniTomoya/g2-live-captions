@@ -1,4 +1,5 @@
-import { readTodo } from './caldav-content'
+import { z } from 'zod'
+import { createTodo, readTodo } from './caldav-content'
 import { listProperties, memberName, strongTag, taskCollections, taskQuery, taskResources } from './caldav-lists'
 import { caldavPassword, containsStoredKey, type Settings } from './config'
 import { abortable } from './llm/client'
@@ -16,7 +17,11 @@ type Source = {
   authorized: (origin: string, password: string) => Promise<boolean>
   unsafe: (value: string) => boolean
 }
-type Request = { method: 'PROPFIND' } | { method: 'REPORT' } | { method: 'GET'; member: string; etag: string }
+type Request =
+  | { method: 'PROPFIND' }
+  | { method: 'REPORT' }
+  | { method: 'GET'; member: string; etag: string | null }
+  | { method: 'PUT'; member: string; take: () => Promise<string> }
 async function request(
   { origin, password, signal, active, authorized, unsafe }: Source,
   selected: string | undefined,
@@ -35,20 +40,23 @@ async function request(
     const home = new URL('/tasks/', origin)
     const collection = new URL(home.href + (selected === undefined ? '' : selected + '/'))
     const get = operation.method === 'GET'
-    if (
-      get &&
-      (!memberName.test(operation.member) ||
-        !strongTag.test(operation.etag) ||
-        hidden(operation.etag) ||
-        hidden(operation.member))
-    )
+    const put = operation.method === 'PUT'
+    if ((get || put) && (!selected || !memberName.test(operation.member) || hidden(operation.member)))
       return { error: 'unsafe' as const }
-    const url = collection.href + (get ? operation.member : '')
+    if (get && operation.etag !== null && (!strongTag.test(operation.etag) || hidden(operation.etag)))
+      return { error: 'unsafe' as const }
+    const url = collection.href + ('member' in operation ? operation.member : '')
     if (hidden(url) || !(await current()) || !live()) return { error: 'cancelled' as const }
+    const payload = put
+      ? await abortable(operation.take(), deadline)
+      : operation.method === 'REPORT'
+        ? taskQuery
+        : listProperties
+    if ((put && !(await current())) || !live()) return { error: 'cancelled' as const }
     const response = await abortable(
       fetch(url, {
         method: operation.method,
-        ...(get ? {} : { body: operation.method === 'REPORT' ? taskQuery : listProperties }),
+        ...(get ? {} : { body: payload }),
         signal: deadline,
         credentials: 'omit',
         cache: 'no-store',
@@ -56,22 +64,41 @@ async function request(
         referrerPolicy: 'no-referrer',
         headers: {
           Authorization: 'Basic ' + encoded,
-          ...(get
-            ? { 'If-Match': operation.etag }
-            : {
-                Depth: selected === undefined || operation.method === 'REPORT' ? '1' : '0',
-                'Content-Type': 'application/xml; charset=utf-8',
-              }),
+          ...(put
+            ? { 'Content-Type': 'text/calendar; charset=utf-8', 'If-None-Match': '*' }
+            : get
+              ? operation.etag
+                ? { 'If-Match': operation.etag }
+                : {}
+              : {
+                  Depth: selected === undefined || operation.method === 'REPORT' ? '1' : '0',
+                  'Content-Type': 'application/xml; charset=utf-8',
+                }),
         },
       }),
       deadline,
     )
+    const tag = response.headers.get('ETag')
+    const validTag = tag !== null && strongTag.test(tag) && !hidden(tag)
+    if (put) {
+      void response.body?.cancel().catch(() => {})
+      if (
+        response.status !== 201 ||
+        response.redirected ||
+        (tag !== null && !validTag) ||
+        !(await current()) ||
+        !live()
+      )
+        return { error: 'failed' as const }
+      return { xml: '', tag, home, collection, hidden, current, live }
+    }
     if (
       !live() ||
       response.redirected ||
       (get
         ? response.status !== 200 ||
-          response.headers.get('ETag') !== operation.etag ||
+          !validTag ||
+          (operation.etag !== null && tag !== operation.etag) ||
           !/^text\/calendar(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(
             response.headers.get('Content-Type') ?? '',
           )
@@ -86,7 +113,7 @@ async function request(
     const bytes = await abortable(limitedBody(response, deadline, get ? 65536 : undefined).arrayBuffer(), deadline)
     if (!(await current()) || !live()) return { error: 'cancelled' as const }
     const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-    return { xml, home, collection, hidden, current, live }
+    return { xml, tag, home, collection, hidden, current, live }
   } catch {
     return { error: 'failed' as const }
   }
@@ -116,6 +143,32 @@ type ReadSource = {
 type Observation = { remote: string; version: string; value: SharedTask }
 type Preview = Observation & { verify: () => Promise<Observation | null> }
 
+function accountSource({ settings, active, signal, verify }: ReadSource, selection: ChoiceReview) {
+  const record = settings.caldav
+  if (
+    !record ||
+    settings.privateMode ||
+    selection.service !== 'caldav' ||
+    !selection.list ||
+    !selection.generation ||
+    selection.account !== record.generation
+  )
+    throw Error()
+  return {
+    origin: record.origin,
+    password: record.apiKey,
+    active,
+    signal,
+    unsafe: (value) => containsStoredKey(value, settings),
+    authorized: async (origin, password) =>
+      !settings.privateMode &&
+      settings.caldav === record &&
+      record.origin === origin &&
+      record.apiKey === password &&
+      record.generation === selection.account &&
+      (await verify(settings, selection)),
+  } satisfies Source
+}
 export async function caldavTasks({ settings, review, active, signal, verify }: ReadSource) {
   try {
     const record = settings.caldav
@@ -130,20 +183,7 @@ export async function caldavTasks({ settings, review, active, signal, verify }: 
       selection.account !== record.generation
     )
       return { error: 'unsafe' as const }
-    const source: Source = {
-      origin: record.origin,
-      password: record.apiKey,
-      active,
-      signal,
-      unsafe: (value) => containsStoredKey(value, settings),
-      authorized: async (origin, password) =>
-        !settings.privateMode &&
-        settings.caldav === record &&
-        record.origin === origin &&
-        record.apiKey === password &&
-        record.generation === selection.account &&
-        (await verify(settings, selection)),
-    }
+    const source = accountSource({ settings, review, active, signal, verify }, selection)
     const eligible = await discoverTasks(source, list)
     if (eligible.error) return { error: eligible.error }
     const result = await request(source, list, { method: 'REPORT' })
@@ -179,4 +219,66 @@ export async function caldavTasks({ settings, review, active, signal, verify }: 
   } catch {
     return { error: 'failed' as const }
   }
+}
+
+export async function reservedTodo(
+  context: ReadSource,
+  name: string,
+  attempt: string,
+  take?: () => Promise<SharedTask>,
+) {
+  const review = structuredClone(context.review)
+  if (!z.uuidv4().safeParse(attempt).success || review.pending !== attempt || !review.list) throw Error()
+  const source = accountSource(context, review)
+  const list = review.list
+  async function check() {
+    const result = await discoverTasks(source, list)
+    if (result.lists?.[0]?.name !== name) throw Error()
+  }
+  const uid = await digest('caldav-vtodo:' + attempt)
+  const member = uid + '.ics'
+  async function read(etag: string | null) {
+    await check()
+    const response = await request(source, list, { method: 'GET', member, etag })
+    if (response.error || !response.tag) throw Error()
+    const item = readTodo(response.xml, context.settings)
+    if (!item || item.uid !== uid) throw Error()
+    const remote = await digest(JSON.stringify([list, member, item.uid]))
+    const version = await digest(response.tag)
+    if (!(await response.current()) || !response.live()) throw Error()
+    return { remote, version, value: item.value, etag: response.tag }
+  }
+  let expected: string | null = null
+  if (take) {
+    await check()
+    const put = await request(source, list, {
+      method: 'PUT',
+      member,
+      take: async () => {
+        const raw = createTodo(await take(), context.settings, new Date(), uid)
+        if (!raw) throw Error()
+        return raw
+      },
+    })
+    if (put.error) throw Error()
+    expected = put.tag
+  }
+  const { etag, ...observed } = await read(expected)
+  return {
+    ...observed,
+    verify: async () => {
+      const { etag: _, ...next } = await read(etag)
+      if (JSON.stringify(next) !== JSON.stringify(observed)) throw Error()
+      return next
+    },
+  }
+}
+
+export async function selectedCaldavName(context: ReadSource) {
+  const review = structuredClone(context.review)
+  const source = accountSource(context, review)
+  const result = await discoverTasks(source, review.list)
+  const name = result.lists?.[0]?.name
+  if (!name || !context.active()) throw Error()
+  return name
 }
