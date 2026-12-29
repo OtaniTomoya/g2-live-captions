@@ -32,14 +32,18 @@ const transitions: Record<Status, Partial<Record<Operation, Status>>> = {
 export class TaskExpired extends Error {}
 export type Result = 'expired' | 'changed' | 'invalid' | 'saved'
 function write(db: AppDB, active: () => boolean, run: () => Promise<Result>): Promise<Result> {
-  return db.transaction('rw', [db.tasks, db.minutes, db.sessions, db.deletion, db.retention], async () => {
-    const deleting = await db.deletion.get('all')
-    if (!active()) return 'expired'
-    if (deleting) return 'changed'
-    const result = await run()
-    if (!active()) throw new TaskExpired('expired')
-    return result
-  })
+  return db.transaction(
+    'rw',
+    [db.taskLinks, db.tasks, db.minutes, db.sessions, db.deletion, db.retention],
+    async () => {
+      const deleting = await db.deletion.get('all')
+      if (!active()) return 'expired'
+      if (deleting) return 'changed'
+      const result = await run()
+      if (!active()) throw new TaskExpired('expired')
+      return result
+    },
+  )
 }
 async function original(db: AppDB, id: number, sessionId: string) {
   const row = await db.minutes.get(id)
@@ -110,6 +114,7 @@ export function changeTask(db: AppDB, expected: TaskRow, op: Operation | 'remove
     if (op === 'remove') {
       if (minute && row.minuteId !== undefined)
         await db.minutes.update(row.minuteId, { status: row.status, revision: (minute.revision ?? 0) + 1 })
+      await db.taskLinks.delete(row.id)
       await db.tasks.delete(row.id)
     } else if (typeof op === 'string') {
       const status = transitions[row.status][op]
