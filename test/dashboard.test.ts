@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, SettingsSchema } from '../src/config'
 import { dashboardBrief } from '../src/dashboard'
 import { fits } from '../src/glasses/text'
@@ -66,4 +66,34 @@ it('rejects credentials even beyond the visible prefix', () => {
 })
 it('refuses malformed dates before they enter a display line', () => {
   expect(() => dashboardBrief(settings, now, [task('予定', { due: '2026-12-30\n偽の行' })], null)).toThrow()
+})
+it('uses the current time zone on each refresh', () => {
+  const Original = Intl.DateTimeFormat
+  const instant = Date.UTC(2026, 11, 29, 16, 0)
+  function render(timeZone: string) {
+    vi.stubGlobal('Intl', {
+      DateTimeFormat: class extends Original {
+        constructor(locale: string, opts: Intl.DateTimeFormatOptions) {
+          super(locale, { ...opts, timeZone })
+        }
+      },
+    })
+    try {
+      return dashboardBrief(settings, instant, [], undefined)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+  expect(render('Asia/Tokyo')).toContain('2026/12/30 01:00')
+  expect(render('America/New_York')).toContain('2026/12/29 11:00')
+})
+it('distinguishes dates in different years', () => {
+  const text = dashboardBrief(
+    settings,
+    now,
+    [task('手続き', { due: '2026-01-10' }), task('手続き', { due: '2027-01-10' })],
+    undefined,
+  )
+  expect(text).toContain('01-10 手続き')
+  expect(text).toContain('2027-01-10 手続き')
 })

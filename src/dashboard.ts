@@ -4,14 +4,6 @@ import type { Recap } from './recap'
 import { compareTasks, type TaskRow, taskFields } from './tasks'
 
 const width = 300
-const timestamp = new Intl.DateTimeFormat('ja-JP', {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-})
 export function dashboardBrief(
   settings: Settings,
   now: number,
@@ -19,6 +11,14 @@ export function dashboardBrief(
   recap: Pick<Recap, 'points' | 'incomplete' | 'interrupted'> | null | undefined,
 ) {
   if (settings.privateMode || !Number.isSafeInteger(now) || !Number.isFinite(new Date(now).getTime())) throw Error()
+  const timestamp = new Intl.DateTimeFormat('ja-JP', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  })
   const lines = [timestamp.format(now) + ' 時点']
   function clean(input: string) {
     if (!input.trim() || input.length > 6000 || unsafeTranscript(input, settings)) return '非表示'
@@ -33,8 +33,16 @@ export function dashboardBrief(
     if (open.some((row) => !taskFields.shape.due.safeParse(row.due).success)) throw Error()
     open.sort(compareTasks)
     lines.push('やること ' + open.length + '件')
+    const year = new Date(now).getFullYear().toString()
     for (const row of open.slice(0, 2))
-      lines.push(fitLine((row.urgent ? '! ' : '') + (row.due ? row.due.slice(5) + ' ' : '') + clean(row.title), width))
+      lines.push(
+        fitLine(
+          (row.urgent ? '! ' : '') +
+            (row.due ? (row.due.startsWith(year + '-') ? row.due.slice(5) : row.due) + ' ' : '') +
+            clean(row.title),
+          width,
+        ),
+      )
   }
   if (recap !== undefined) {
     const overview = recap?.points.find((p) => p.kind === 'overview') ?? recap?.points.find((p) => p.kind === 'key')
