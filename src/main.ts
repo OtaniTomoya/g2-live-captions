@@ -14,6 +14,7 @@ import {
   UnreadableSettings,
   validResetId,
 } from './config'
+import { dashboardStorage, dashboardWarning } from './dashboard-storage'
 import { AppDB } from './db'
 import { startLayout } from './glasses/layout'
 import { GlassesRenderer } from './glasses/renderer'
@@ -21,6 +22,7 @@ import { taskLens } from './google-task-lens'
 import { BridgeHost, wireFull } from './host'
 import { loadRestore, type SessionBridge } from './lifecycle/controller'
 import { placeTimeout } from './place'
+import { dashboardSite } from './providers'
 import { STATUS_TEXT } from './status'
 import { resetTaskConnections } from './task-links'
 import { TranslateController } from './translate/controller'
@@ -234,6 +236,14 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
   for (;;) {
     showStartup(root, '保存データを読み込んでいます…')
     const native = bridge && bridgeKeyValueStore(bridge, root)
+    if (native && bridge && dashboardSite()) {
+      native.dashboard = dashboardStorage(
+        bridgeKeyValueStore(bridge),
+        bridgeKeyValueStore(bridge),
+        bridgeKeyValueStore(bridge),
+        typeof navigator.locks?.request === 'function' ? navigator.locks : undefined,
+      )
+    }
     const kv = native ?? (import.meta.env.DEV ? demoSettings() : null)
     if (!kv) return
     let db: AppDB | undefined
@@ -250,6 +260,17 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         releaseInput ??= host?.holdStartupInput()
         warning?.show({ layout: startLayout(), text: { main: STATUS_TEXT.deletionPending }, images: {} })
         await retryDeletion(root, kv, db)
+      }
+      if (native?.dashboard) {
+        try {
+          await native.dashboard.recover()
+        } catch {
+          db.close()
+          releaseInput ??= host?.holdStartupInput()
+          warning?.show({ layout: startLayout(), text: { main: STATUS_TEXT.startupFailed }, images: {} })
+          await new Promise<void>((retry) => showStartup(root, dashboardWarning, retry))
+          continue
+        }
       }
       ready = await withTimeout(prepare(db, kv, !bridge))
       break
@@ -275,6 +296,13 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         showStartup(root, '設定を初期化しています…')
         try {
           if (!db) throw new Error('missing database')
+          try {
+            await native.dashboard?.clear()
+          } catch {
+            db.close()
+            await new Promise<void>((retry) => showStartup(root, dashboardWarning, retry))
+            continue
+          }
           await withTimeout(Promise.all([db.placeConsent.clear(), db.memoryGrants.clear(), resetTaskConnections(db)]))
         } catch {
           db?.close()
