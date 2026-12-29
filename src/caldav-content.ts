@@ -143,7 +143,7 @@ export function readTodo(raw: string, settings: Settings) {
     return null
   }
 }
-function encode(value: SharedTask, settings: Settings, now: Date, source?: string) {
+function encode(value: SharedTask, settings: Settings, now: Date, source?: string, uidForCreation?: string) {
   try {
     const shared = { title: value.title, due: value.due, done: value.done }
     if (settings.privateMode || !validSharedTask(shared, settings)) return null
@@ -162,7 +162,7 @@ function encode(value: SharedTask, settings: Settings, now: Date, source?: strin
       todo.properties = todo.properties.filter((p) => p.name !== name)
       if (text !== null) todo.properties.push({ name, value: text, parameters })
     }
-    const uid = base?.item.uid ?? crypto.randomUUID()
+    const uid = base?.item.uid ?? uidForCreation ?? crypto.randomUUID()
     set('UID', uid)
     set('DTSTAMP', stamp)
     set('LAST-MODIFIED', stamp)
@@ -181,8 +181,9 @@ function encode(value: SharedTask, settings: Settings, now: Date, source?: strin
     return null
   }
 }
-export function createTodo(value: SharedTask, settings: Settings, now: Date) {
-  return encode(value, settings, now)
+export function createTodo(value: SharedTask, settings: Settings, now: Date, remoteUid?: string) {
+  if (remoteUid !== undefined && !/^[a-f0-9]{64}$/.test(remoteUid)) return null
+  return encode(value, settings, now, undefined, remoteUid)
 }
 export function updateTodo(raw: string, value: SharedTask, settings: Settings, now: Date) {
   return encode(value, settings, now, raw)

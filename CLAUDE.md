@@ -289,3 +289,4 @@ module.
 - §§263–264 src/ui/todoist.tsx, src/task-choice.ts and src/ui/task-picker.tsx handle phone setup and confirmed CalDAV collection selection. See test/caldav-{ui,picker}.test.ts.
 - §§265–266 src/caldav-content.ts uses @sdxc/icalendar for standalone VTODOs. src/caldav-lists.ts and src/caldav-discovery.ts validate task-only REPORT responses and verify individual GETs. See test/caldav-{content,report,read}.test.ts.
 - §267 src/ui/todoist.tsx opens the CalDAV inbox. src/ui/task-inbox.tsx and src/task-import.ts handle per-item approval and local binding. See test/caldav-inbox.test.ts.
+- §268 src/caldav-create.ts, src/caldav-discovery.ts and src/ui/caldav-outbox.tsx handle one approved creation and reconciliation. See test/caldav-{create,outbox}.test.ts.

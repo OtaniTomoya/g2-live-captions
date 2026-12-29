@@ -13,6 +13,7 @@ import { caldavOrigin } from '../providers'
 import { reviewChoice } from '../task-choice'
 import { todoistCurrent } from '../todoist-account'
 import { probeTodoist } from '../todoist-projects'
+import { CaldavOutbox } from './caldav-outbox'
 import { evChecked, evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
 import { useRecords } from './people'
@@ -417,6 +418,7 @@ function CaldavLists({ account }: { account: string }) {
     true,
   )
   const [open, set] = useState(false)
+  const [outbox, send] = useState<string>()
   const [inbox, receive] = useState<string>()
 
   const [message, say] = useState('')
@@ -425,7 +427,9 @@ function CaldavLists({ account }: { account: string }) {
     <ion-list inset>
       <ion-list-header>タスク専用リスト</ion-list-header>
       <Hint>{value.list ? '選択済みです。一覧で確認できます。' : '未選択です。'}</Hint>
-      {inbox && inbox === value.generation ? (
+      {outbox && outbox === value.generation ? (
+        <CaldavOutbox key={outbox} generation={outbox} pending={value.pending} close={() => send(undefined)} />
+      ) : inbox && inbox === value.generation ? (
         <TaskInbox key={inbox} generation={inbox} service="caldav" close={() => receive(undefined)} />
       ) : open ? (
         <Picker
@@ -449,6 +453,18 @@ function CaldavLists({ account }: { account: string }) {
             リストの設定
           </ion-button>
           {value.generation && (
+            <ion-button
+              expand="block"
+              data-testid="dav-outbox"
+              onClick={() => {
+                say('')
+                send(value.generation)
+              }}
+            >
+              {value.pending ? '作成結果が未確認です' : 'タスクの送信'}
+            </ion-button>
+          )}
+          {value.generation && !value.pending && (
             <ion-button
               expand="block"
               data-testid="tasks-inbox"
