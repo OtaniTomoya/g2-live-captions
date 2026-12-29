@@ -34,7 +34,7 @@ import { PeoplePage } from './people'
 import { useRetention } from './retention'
 import { SessionDetailPage, SessionsPage } from './sessions'
 import { SettingsPage } from './settings'
-import { type AppStore, DELETE_FAILURE, deletionMessage, TODOIST_REMOVAL } from './store'
+import { type AppStore, CALDAV_REMOVAL, DELETE_FAILURE, deletionMessage, TODOIST_REMOVAL } from './store'
 import { TasksPage, useTaskVisibility } from './tasks'
 import { TranslatePage } from './translate'
 import { WeatherPage } from './weather'
@@ -311,6 +311,7 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
     const client = calendarClient(screens.store)
     client.stop()
     const microsoft = oneDriveClient(screens.store)
+    let manualCaldav = !!deps.store.get().settings.caldav
     let manualTodoist = !!deps.store.get().settings.todoist
     let manualMicrosoft = !!microsoft.revocation
     microsoft.stop()
@@ -339,6 +340,7 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
         await deps.store.deleteAll(() => {
           const mail = deps.store.get().settings.mail
           if (mail) removal = eraseMail(mail)
+          manualCaldav ||= !!deps.store.get().settings.caldav
           manualTodoist ||= !!deps.store.get().settings.todoist
           manualMicrosoft ||= !!deps.store.get().settings.onedrive
           const tasksRecord = deps.store.get().settings.googleTasks
@@ -368,6 +370,7 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
       if (removal) showStartup(root, 'スマホ内のデータを削除しました。通知メールの予約を取り消しています…')
       const notice = await removal
       const manual =
+        (manualCaldav ? CALDAV_REMOVAL : '') +
         (manualTodoist ? TODOIST_REMOVAL : '') +
         (tasksRemoval && !(await tasksRemoval) ? 'GoogleアカウントでGoogle Tasksの許可を取り消してください。' : '') +
         (manualMicrosoft ? 'MicrosoftアカウントでOneDriveの許可を取り消してください。' : '') +

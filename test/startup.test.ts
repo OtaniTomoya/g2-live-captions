@@ -419,6 +419,14 @@ it.each(['normal', 'privacy', 'selected'])(
     const previous = new AppDB()
     if (state !== 'normal') await previous.deletion.put({ scope: 'privacy', id: newResetId() })
     if (state === 'selected') {
+      await previous.caldavEpoch.put({ id: 'current', revision: crypto.randomUUID() })
+      await previous.taskSelections.put({
+        service: 'caldav',
+        account: 'private',
+        list: 'work',
+        generation: 'work',
+        importStamp: 'old',
+      })
       await previous.todoistEpoch.put({ id: 'current', revision: crypto.randomUUID() })
       await previous.taskSelections.put({
         service: 'todoist',
@@ -454,6 +462,7 @@ it.each(['normal', 'privacy', 'selected'])(
     expect(await data().store.db.placeConsent.count()).toBe(0)
     expect(data().store.get().settings.privateMode).toBe(state !== 'normal')
     expect(await data().store.db.taskSelections.count()).toBe(0)
+    expect((await data().store.db.caldavEpoch.get('current'))?.revision).toBeNull()
     expect((await data().store.db.todoistEpoch.get('current'))?.revision).toBeNull()
     expect((await data().store.db.googleTasksEpoch.get('current'))?.revision).toBeNull()
     expect(await data().store.db.places.count()).toBe(1)

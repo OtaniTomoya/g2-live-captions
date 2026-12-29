@@ -232,6 +232,7 @@ export class AppDB extends Dexie {
   obsEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
   googleTasksEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
   todoistEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
+  caldavEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
   davEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
   obsGrants!: EntityTable<import('./github-grants').GithubGrant, 'mode'>
   davGrants!: EntityTable<import('./github-grants').GithubGrant, 'mode'>
@@ -281,6 +282,7 @@ export class AppDB extends Dexie {
     this.version(33).stores({ obsEpoch: 'id', obsGrants: 'mode' })
     this.version(35).stores({ googleTasksEpoch: 'id' })
     this.version(36).stores({ todoistEpoch: 'id' })
+    this.version(37).stores({ caldavEpoch: 'id' })
     this.version(34).stores({
       taskSelections: 'service,&generation',
       taskLinks: 'local,generation,&[generation+remote]',
@@ -928,6 +930,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.obsEpoch.put({ id: 'current', revision: null }),
       db.googleTasksEpoch.put({ id: 'current', revision: null }),
       db.todoistEpoch.put({ id: 'current', revision: null }),
+      db.caldavEpoch.put({ id: 'current', revision: null }),
       db.davEpoch.put({ id: 'current', revision: null }),
       db.obsGrants.clear(),
       db.davGrants.clear(),

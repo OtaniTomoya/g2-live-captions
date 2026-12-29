@@ -3,6 +3,8 @@ import { agentIssue } from '../agent'
 import { restoreDatabase } from '../backup-commit'
 import {
   agentRecord,
+  caldavKeyConflict,
+  caldavRecord,
   type KeyValueStore,
   llmForUse,
   loadSettings,
@@ -36,9 +38,12 @@ import {
 import { sameDestination } from '../github-connection'
 import { googleTaskAccountCurrent, replaceGoogleTaskAccount } from '../google-task-account'
 import { BUILTIN_MODES, type Mode, sameModeLabel } from '../modes'
+import { caldavAccount, todoistAccount } from '../personal-task-account'
+import { caldavOrigin } from '../providers'
 import type { Retention } from '../retention'
 import { REFUSAL } from '../status'
-import { replaceTodoist, todoistCurrent } from '../todoist-account'
+import { type ChoiceReview, reviewChoice } from '../task-choice'
+import { todoistCurrent } from '../todoist-account'
 
 const storageEstimate = z.object({ quota: z.number().positive(), usage: z.number().nonnegative() })
 
@@ -55,6 +60,7 @@ export interface AppData {
   readonly sessions: readonly SessionRow[] | null | undefined
 }
 
+export const CALDAV_REMOVAL = 'CalDAVのタスクは残ります。専用パスワードをサーバーで失効させてください。'
 export const TODOIST_REMOVAL = 'Todoistのタスクは残ります。連携していた場合はTodoistでトークンを失効させてください。'
 export const ONEDRIVE_REMOVAL = 'OneDriveを連携していた場合はMicrosoftアカウントでOneDriveの許可を取り消してください。'
 export const DELETE_FAILURE = {
@@ -137,6 +143,12 @@ function sameMemory(a: Settings, b: Settings) {
 
 function sameTodoist(a: Settings['todoist'], b: Settings['todoist']) {
   return a?.generation === b?.generation && a?.apiKey === b?.apiKey
+}
+function sameCaldav(a: Settings['caldav'], b: Settings['caldav']) {
+  return a?.origin === b?.origin && sameTodoist(a, b)
+}
+function samePersonal(a: Settings, b: Settings) {
+  return sameCaldav(a.caldav, b.caldav) && sameTodoist(a.todoist, b.todoist)
 }
 function sameTasksGrant(a: Settings['googleTasks'], b: Settings['googleTasks']) {
   return a?.generation === b?.generation && a?.origin === b?.origin && a?.envelope === b?.envelope
@@ -311,12 +323,7 @@ export class AppStore {
   private async persistSettings(settings: Settings, checked = false) {
     // Settings share one native record. A stale screen must not resurrect a removed
     // token or erase a newer connection when it writes an unrelated preference.
-    const baseline = this.data.settings.todoist
-    if (
-      !checked &&
-      sameTodoist(settings.todoist, baseline) &&
-      !sameTodoist((await loadSettings(this.kv, { verifyOnly: true })).todoist, baseline)
-    )
+    if (!checked && !samePersonal(await loadSettings(this.kv, { verifyOnly: true }), this.data.settings))
       throw new ExpiredScreen()
     await saveSettings(this.kv, settings)
     this.startupOverrides = {}
@@ -388,22 +395,32 @@ export class AppStore {
             await this.db.githubEpoch.put({ id: 'current', revision: next.github?.revision ?? null })
             await this.db.githubGrants.clear()
           })
-        const previousTodoist = this.data.settings.todoist
-        const todoistChanged = !sameTodoist(previousTodoist, next.todoist)
-        if (todoistChanged) {
+        const baseline = this.data.settings
+        const todoistChanged = !sameTodoist(baseline.todoist, next.todoist)
+        const caldavChanged = !sameCaldav(baseline.caldav, next.caldav)
+        const changed = todoistChanged || caldavChanged
+        const service = caldavChanged ? 'caldav' : 'todoist'
+        const account = caldavChanged ? caldavAccount : todoistAccount
+        if (changed) {
           if (
             !active() ||
-            (previousTodoist && next.todoist) ||
-            (next.todoist &&
-              (next.privateMode ||
-                !todoistRecord.safeParse(next.todoist).success ||
-                todoistKeyConflict(next.todoist.apiKey, next)))
+            (todoistChanged && caldavChanged) ||
+            (baseline[service] && next[service]) ||
+            (next[service] && next.privateMode) ||
+            (todoistChanged &&
+              next.todoist &&
+              (!todoistRecord.safeParse(next.todoist).success || todoistKeyConflict(next.todoist.apiKey, next))) ||
+            (caldavChanged &&
+              next.caldav &&
+              (!caldavRecord.safeParse(next.caldav).success ||
+                next.caldav.origin !== caldavOrigin() ||
+                caldavKeyConflict(next.caldav.apiKey, next)))
           )
             throw new ExpiredScreen()
-          const revision = (await this.db.todoistEpoch.get('current'))?.revision ?? null
-          const saved = (await loadSettings(this.kv, { verifyOnly: true })).todoist
-          if (!sameTodoist(saved, previousTodoist)) throw new ExpiredScreen()
-          if (revision !== null || previousTodoist) await replaceTodoist(this.db, revision, null, active)
+          const epoch = caldavChanged ? this.db.caldavEpoch : this.db.todoistEpoch
+          const revision = (await epoch.get('current'))?.revision ?? null
+          if (!samePersonal(await loadSettings(this.kv, { verifyOnly: true }), baseline)) throw new ExpiredScreen()
+          if (revision !== null || baseline[service]) await account.replace(this.db, revision, null, active)
         }
         const previousTasks = this.data.settings.googleTasks
         const tasksChanged = previousTasks?.generation !== next.googleTasks?.generation
@@ -411,35 +428,34 @@ export class AppStore {
           const revision = (await this.db.googleTasksEpoch.get('current'))?.revision ?? null
           const persisted = await loadSettings(this.kv, { verifyOnly: true })
           const saved = persisted.googleTasks
-          if (!sameTasksGrant(saved, previousTasks) || !sameTodoist(persisted.todoist, previousTodoist))
-            throw new ExpiredScreen()
+          if (!sameTasksGrant(saved, previousTasks) || !samePersonal(persisted, baseline)) throw new ExpiredScreen()
           if (revision !== null || previousTasks) await replaceGoogleTaskAccount(this.db, revision, null, () => true)
         }
         const optOut = this.data.settings.privateMode && !next.privateMode
         const id = optOut ? newResetId() : null
         if (id) await this.db.deletion.put({ scope: 'privacy', id })
         if (guard) await guard()
-        if (todoistChanged && !active()) throw new ExpiredScreen()
-        if (todoistChanged && next.todoist) {
+        if (changed && !active()) throw new ExpiredScreen()
+        if (changed && next[service]) {
           try {
-            await this.persistSettings(next, tasksChanged)
-            const saved = (await loadSettings(this.kv, { verifyOnly: true })).todoist
-            if (!saved || !sameTodoist(saved, next.todoist)) throw new ExpiredScreen()
-            await replaceTodoist(this.db, null, saved.generation, active)
+            await this.persistSettings(next, tasksChanged || changed)
+            const saved = await loadSettings(this.kv, { verifyOnly: true })
+            if (!samePersonal(saved, next)) throw new ExpiredScreen()
+            await account.replace(this.db, null, next[service].generation, active)
           } catch (error) {
             // The native bridge also compares its last verified document before writing.
             if (guard) {
               const saved = await loadSettings(this.kv, { verifyOnly: true })
-              if (sameTodoist(saved.todoist, next.todoist)) {
+              if (caldavChanged ? sameCaldav(saved.caldav, next.caldav) : sameTodoist(saved.todoist, next.todoist)) {
                 // Keep the in-memory baseline (including unset summaryGeneration) usable for a retry.
                 const unchanged =
                   JSON.stringify(SettingsSchema.parse(saved)) === JSON.stringify(SettingsSchema.parse(next))
-                await this.persistSettings(unchanged ? this.data.settings : { ...saved, todoist: null }, true)
+                await this.persistSettings(unchanged ? this.data.settings : { ...saved, [service]: null }, true)
               }
             }
             throw error
           }
-        } else await this.persistSettings(next, tasksChanged)
+        } else await this.persistSettings(next, tasksChanged || changed)
         if (tasksChanged && next.googleTasks) {
           const persisted = await loadSettings(this.kv, { verifyOnly: true })
           const saved = persisted.googleTasks
@@ -763,6 +779,44 @@ export class AppStore {
           (await this.vaultSettingsCurrent(expected)) &&
           current()
         )
+      },
+      updateCaldav: (expected: Settings, caldav: Settings['caldav'], owned: () => boolean) => {
+        const current = () => active() && owned() && this.data.settings === expected && !this.deletion
+        return edit(() =>
+          this.writeSettings(
+            (s) => ({ ...s, caldav }),
+            false,
+            async () => {
+              if (!current() || !(await this.vaultSettingsCurrent(expected)) || !current()) throw new ExpiredScreen()
+            },
+            current,
+          ),
+        )
+      },
+      verifyCaldav: async (expected: Settings, review?: ChoiceReview) => {
+        const record = expected.caldav
+        const current = () =>
+          active() &&
+          !this.data.settings.privateMode &&
+          this.data.settings === expected &&
+          !!caldavOrigin() &&
+          (!record || record.origin === caldavOrigin())
+        if (!current() || !(await this.vaultSettingsCurrent(expected)) || !current()) return false
+        const db = this.db
+        // Read all authorization state together after the native bridge has returned.
+        const valid = await db.transaction(
+          'r',
+          [db.caldavEpoch, db.deletion, db.taskSelections, db.taskLinks],
+          async () => {
+            if (await db.deletion.count()) return false
+            if (!record) return !review
+            if (!(await caldavAccount.current(db, record.generation))) return false
+            return (
+              !review || JSON.stringify(review) === JSON.stringify(await reviewChoice(db, record.generation, 'caldav'))
+            )
+          },
+        )
+        return valid && current()
       },
       verifyCalendar: async (
         record: NonNullable<Settings['calendar']>,

@@ -39,12 +39,13 @@ async function forgetLinks(db: AppDB, old: Selection) {
 export function resetTaskConnections(db: AppDB) {
   return db.transaction(
     'rw',
-    [db.todoistEpoch, db.googleTasksEpoch, db.taskSelections, db.taskLinks, db.deletion],
+    [db.caldavEpoch, db.todoistEpoch, db.googleTasksEpoch, db.taskSelections, db.taskLinks, db.deletion],
     async () => {
       if (await db.deletion.get('all')) throw new TaskExpired()
       await db.taskLinks.clear()
       await db.taskSelections.clear()
       await db.todoistEpoch.put({ id: 'current', revision: null })
+      await db.caldavEpoch.put({ id: 'current', revision: null })
       await db.googleTasksEpoch.put({ id: 'current', revision: null })
     },
   )
@@ -55,12 +56,20 @@ export function selectTaskList(
   previous: string | undefined,
   next: z.infer<typeof target> | null,
   active: () => boolean,
+  reason: 'choice' | 'disconnect' = 'choice',
 ) {
   const selected = next === null ? null : target.parse(next)
   serviceSchema.parse(service)
   return db.transaction('rw', [db.taskSelections, db.taskLinks, db.deletion], async () => {
     const old = await db.taskSelections.get(service)
-    if (!active() || old?.generation !== previous || (await db.deletion.count())) throw new TaskExpired()
+    if (
+      !active() ||
+      old?.generation !== previous ||
+      (service === 'caldav' && selected === null && reason === 'disconnect'
+        ? await db.deletion.get('all')
+        : await db.deletion.count())
+    )
+      throw new TaskExpired()
     if (old) await forgetLinks(db, old)
     const selection = selected
       ? { ...selected, service, generation: crypto.randomUUID(), importStamp: crypto.randomUUID() }

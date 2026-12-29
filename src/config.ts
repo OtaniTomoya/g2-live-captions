@@ -384,6 +384,10 @@ export const todoistToken = z
   .string()
   .regex(/^[A-Za-z0-9]{32,128}$/)
   .refine((s) => !SECRET_FORMATS.some((pattern) => s.search(pattern) >= 0))
+export const caldavPassword = z.string().regex(/^g2cal_[A-Za-z0-9_-]{43}$/)
+export const caldavRecord = davRecord
+  .omit({ revision: true })
+  .extend({ apiKey: caldavPassword, generation: z.uuidv4() })
 export const todoistRecord = z.strictObject({ apiKey: todoistToken, generation: z.uuidv4() })
 export const hindsightConnection = z.strictObject({
   origin: mailRecord.shape.origin,
@@ -455,6 +459,7 @@ export const DEFAULT_SETTINGS = {
   mail: null,
   calendar: null,
   todoist: null,
+  caldav: null,
   googleTasks: null,
   onedrive: null,
   drive: null,
@@ -522,6 +527,7 @@ export const SettingsSchema = z.object({
   audience: audienceRecord.nullable().catch(null),
   mail: mailRecord.nullable().catch(null),
   calendar: calendarRecord.catch(null),
+  caldav: caldavRecord.nullable().catch(null),
   todoist: todoistRecord.nullable().catch(null),
   googleTasks: calendarRecord.catch(null),
   onedrive: calendarRecord.catch(null),
@@ -854,6 +860,7 @@ export function resetDocument(id: string): string {
 
 export function containsIntegrationKey(value: string, settings: Settings) {
   return (
+    (!!settings.caldav && caldavForms(settings.caldav.apiKey).some((form) => value.includes(form))) ||
     (!!settings.todoist && value.includes(settings.todoist.apiKey)) ||
     Object.values(settings.bookmarks).some((row) => row && value.includes(row.apiKey))
   )
@@ -871,6 +878,17 @@ export function davKeyConflict(password: string, settings: Settings) {
 }
 function conflictingDavKey(s: Settings) {
   return !!s.webdav && davKeyConflict(s.webdav.apiKey, s)
+}
+function caldavForms(password: string) {
+  const encoded = btoa('g2:' + password)
+  return [password, encoded, encoded.replace(/=+$/, '')]
+}
+export function caldavKeyConflict(password: string, settings: Settings) {
+  const forms = caldavForms(password)
+  return matchesStoredKey(
+    { ...settings, caldav: null },
+    (key) => !!key && forms.some((form) => form.includes(key) || key.includes(form)),
+  )
 }
 export function todoistKeyConflict(token: string, settings: Settings) {
   return matchesStoredKey(
@@ -917,6 +935,7 @@ function decodeSettings(raw: string): Settings {
   const parsed = SettingsSchema.safeParse(json)
   if (
     !parsed.success ||
+    (parsed.data.caldav && caldavKeyConflict(parsed.data.caldav.apiKey, parsed.data)) ||
     conflictingBookmarkKey(parsed.data) ||
     (parsed.data.todoist && todoistKeyConflict(parsed.data.todoist.apiKey, parsed.data)) ||
     conflictingGithubKey(parsed.data) ||
@@ -959,6 +978,8 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
     throw Error('Obsidianの接続設定と専用トークンを確認してください。')
   if (!davRecord.nullable().safeParse(s.webdav).success || conflictingDavKey(s))
     throw Error('WebDAVの接続設定と専用パスワードを確認してください。')
+  if (!caldavRecord.nullable().safeParse(s.caldav).success || (s.caldav && caldavKeyConflict(s.caldav.apiKey, s)))
+    throw Error('CalDAVの接続設定と専用パスワードを確認してください。')
   if (!todoistRecord.nullable().safeParse(s.todoist).success || (s.todoist && todoistKeyConflict(s.todoist.apiKey, s)))
     throw Error('Todoistの接続設定と専用トークンを確認してください。')
   if (!githubRecord.nullable().safeParse(s.github).success || conflictingGithubKey(s))
@@ -1026,6 +1047,7 @@ export function withoutKeys(s: Settings): Settings {
     mail: null,
     calendar: null,
     todoist: null,
+    caldav: null,
     googleTasks: null,
     onedrive: null,
     drive: null,
@@ -1070,6 +1092,7 @@ export function redact(text: string, s: Settings): string {
     keys.add(s.webdav.apiKey)
     keys.add(btoa('g2:' + s.webdav.apiKey))
   }
+  if (s.caldav) for (const key of caldavForms(s.caldav.apiKey)) keys.add(key)
   if (s.todoist) keys.add(s.todoist.apiKey)
   if (s.github) keys.add(s.github.apiKey)
   if (s.hindsight) keys.add(s.hindsight.apiKey)
@@ -1111,6 +1134,7 @@ function matchesStoredKey(settings: Settings, matches: (key: string) => boolean)
     Object.values(settings.bookmarks).some((record) => !!record && matches(record.apiKey)) ||
     (!!settings.obsidian && matches(settings.obsidian.apiKey)) ||
     (!!settings.webdav && (matches(settings.webdav.apiKey) || matches(btoa('g2:' + settings.webdav.apiKey)))) ||
+    (!!settings.caldav && caldavForms(settings.caldav.apiKey).some(matches)) ||
     (!!settings.todoist && matches(settings.todoist.apiKey)) ||
     (!!settings.github && matches(settings.github.apiKey)) ||
     (!!settings.hindsight && matches(settings.hindsight.apiKey)) ||
