@@ -380,6 +380,11 @@ const bookmarkSettings = z.strictObject({
   raindrop: bookmarkRecord.extend({ service: z.literal('raindrop') }).nullable(),
   karakeep: bookmarkRecord.extend({ service: z.literal('karakeep') }).nullable(),
 })
+export const todoistToken = z
+  .string()
+  .regex(/^[A-Za-z0-9]{32,128}$/)
+  .refine((s) => !SECRET_FORMATS.some((pattern) => s.search(pattern) >= 0))
+export const todoistRecord = z.strictObject({ apiKey: todoistToken, generation: z.uuidv4() })
 export const hindsightConnection = z.strictObject({
   origin: mailRecord.shape.origin,
   bank: z.union([z.string().regex(/^[A-Za-z0-9_-]{1,31}$/), z.uuid()]),
@@ -449,6 +454,7 @@ export const DEFAULT_SETTINGS = {
   audience: null,
   mail: null,
   calendar: null,
+  todoist: null,
   googleTasks: null,
   onedrive: null,
   drive: null,
@@ -516,6 +522,7 @@ export const SettingsSchema = z.object({
   audience: audienceRecord.nullable().catch(null),
   mail: mailRecord.nullable().catch(null),
   calendar: calendarRecord.catch(null),
+  todoist: todoistRecord.nullable().catch(null),
   googleTasks: calendarRecord.catch(null),
   onedrive: calendarRecord.catch(null),
   drive: calendarRecord.catch(null),
@@ -845,8 +852,11 @@ export function resetDocument(id: string): string {
   return JSON.stringify({ version: 2, resetId: id })
 }
 
-export function containsBookmarkKey(value: string, settings: Settings) {
-  return Object.values(settings.bookmarks).some((row) => row && value.includes(row.apiKey))
+export function containsIntegrationKey(value: string, settings: Settings) {
+  return (
+    (!!settings.todoist && value.includes(settings.todoist.apiKey)) ||
+    Object.values(settings.bookmarks).some((row) => row && value.includes(row.apiKey))
+  )
 }
 export function obsidianKeyConflict(token: string, settings: Settings) {
   return matchesStoredKey({ ...settings, obsidian: null }, (key) => key.includes(token) || token.includes(key))
@@ -861,6 +871,12 @@ export function davKeyConflict(password: string, settings: Settings) {
 }
 function conflictingDavKey(s: Settings) {
   return !!s.webdav && davKeyConflict(s.webdav.apiKey, s)
+}
+export function todoistKeyConflict(token: string, settings: Settings) {
+  return matchesStoredKey(
+    { ...settings, todoist: null },
+    (key) => !!key && (key.includes(token) || token.includes(key)),
+  )
 }
 export function githubKeyConflict(token: string, settings: Settings) {
   return matchesStoredKey({ ...settings, github: null }, (key) => token.includes(key) || key.includes(token))
@@ -902,6 +918,7 @@ function decodeSettings(raw: string): Settings {
   if (
     !parsed.success ||
     conflictingBookmarkKey(parsed.data) ||
+    (parsed.data.todoist && todoistKeyConflict(parsed.data.todoist.apiKey, parsed.data)) ||
     conflictingGithubKey(parsed.data) ||
     conflictingObsidianKey(parsed.data) ||
     conflictingDavKey(parsed.data)
@@ -942,6 +959,8 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
     throw Error('Obsidianの接続設定と専用トークンを確認してください。')
   if (!davRecord.nullable().safeParse(s.webdav).success || conflictingDavKey(s))
     throw Error('WebDAVの接続設定と専用パスワードを確認してください。')
+  if (!todoistRecord.nullable().safeParse(s.todoist).success || (s.todoist && todoistKeyConflict(s.todoist.apiKey, s)))
+    throw Error('Todoistの接続設定と専用トークンを確認してください。')
   if (!githubRecord.nullable().safeParse(s.github).success || conflictingGithubKey(s))
     throw Error('GitHubの接続設定と専用トークンを確認してください。')
   if (!hindsightRecord.nullable().safeParse(s.hindsight).success) throw Error('Hindsightの接続設定を確認してください。')
@@ -1006,6 +1025,7 @@ export function withoutKeys(s: Settings): Settings {
     audience: null,
     mail: null,
     calendar: null,
+    todoist: null,
     googleTasks: null,
     onedrive: null,
     drive: null,
@@ -1050,6 +1070,7 @@ export function redact(text: string, s: Settings): string {
     keys.add(s.webdav.apiKey)
     keys.add(btoa('g2:' + s.webdav.apiKey))
   }
+  if (s.todoist) keys.add(s.todoist.apiKey)
   if (s.github) keys.add(s.github.apiKey)
   if (s.hindsight) keys.add(s.hindsight.apiKey)
   if (s.scriptService) keys.add(s.scriptService.apiKey)
@@ -1090,6 +1111,7 @@ function matchesStoredKey(settings: Settings, matches: (key: string) => boolean)
     Object.values(settings.bookmarks).some((record) => !!record && matches(record.apiKey)) ||
     (!!settings.obsidian && matches(settings.obsidian.apiKey)) ||
     (!!settings.webdav && (matches(settings.webdav.apiKey) || matches(btoa('g2:' + settings.webdav.apiKey)))) ||
+    (!!settings.todoist && matches(settings.todoist.apiKey)) ||
     (!!settings.github && matches(settings.github.apiKey)) ||
     (!!settings.hindsight && matches(settings.hindsight.apiKey)) ||
     (!!settings.scriptService && matches(settings.scriptService.apiKey)) ||

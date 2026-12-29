@@ -19,6 +19,7 @@ export const backupScope = {
   vault: 'excluded',
   obsEpoch: 'excluded',
   googleTasksEpoch: 'excluded',
+  todoistEpoch: 'excluded',
   davEpoch: 'excluded',
   obsGrants: 'excluded',
   davGrants: 'excluded',

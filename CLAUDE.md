@@ -273,3 +273,4 @@ module.
 - §§244–245 src/google-task-create.ts and src/ui/google-task-outbox.tsx handle confirmed creation, uncertain outcomes and explicit recovery. See test/google-task-{create,outbox}.test.ts.
 - §§246–247 src/google-task-conditional.ts, src/google-task-linked.ts and src/ui/google-task-changes.tsx handle reviewed edits, deletion and recovery. See test/google-task-{conditional,linked,changes}.test.ts.
 - §248 src/google-task-lens.ts binds the phone credential to read-only browsing in src/lifecycle/task-columns.ts and hub.ts. See test/google-task-{browse,lens}.test.ts.
+- §§249–251 src/todoist-projects.ts discovers personal projects. src/config.ts isolates the token and src/todoist-account.ts checks the connection generation in Dexie v36. See test/todoist-*.test.ts.

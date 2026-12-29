@@ -22,7 +22,7 @@ import { BridgeHost, wireFull } from './host'
 import { loadRestore, type SessionBridge } from './lifecycle/controller'
 import { placeTimeout } from './place'
 import { STATUS_TEXT } from './status'
-import { resetGoogleTasks } from './task-links'
+import { resetTaskConnections } from './task-links'
 import { TranslateController } from './translate/controller'
 import { mountApp, showStartup } from './ui/app'
 import { demoSettings, FakeController } from './ui/fake-controller'
@@ -273,7 +273,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         showStartup(root, '設定を初期化しています…')
         try {
           if (!db) throw new Error('missing database')
-          await withTimeout(Promise.all([db.placeConsent.clear(), db.memoryGrants.clear(), resetGoogleTasks(db)]))
+          await withTimeout(Promise.all([db.placeConsent.clear(), db.memoryGrants.clear(), resetTaskConnections(db)]))
         } catch {
           db?.close()
           await recovery(root, false)
@@ -291,7 +291,8 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
   const getSettings = () => store.get().settings
   const getModes = () => store.get().modes
   const subscribe = (fn: () => void) => store.subscribe(fn)
-  const translateDeps = { getSettings, subscribeSettings: subscribe, db }
+  const settingsCurrent = () => store.vaultSettingsCurrent(getSettings()).catch(() => false)
+  const translateDeps = { settingsCurrent, getSettings, subscribeSettings: subscribe, db }
   const ui = { store, overlays: ionicOverlays, version: appJson.version, applyAppearance }
   if (import.meta.env.DEV && !host) {
     const controller = new FakeController({ db, getSettings, getModes, autoplay: true })
@@ -307,6 +308,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
     {
       db,
       getSettings,
+      settingsCurrent,
       meetingGeneration: () => (agenda.permitsMeeting() ? calendarGeneration(getSettings()) : undefined),
       sessionContext: () => agenda.context(),
       agenda,

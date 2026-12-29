@@ -10,6 +10,7 @@ import {
 } from '../audio/input'
 import type { Recognition } from '../config'
 import {
+  containsIntegrationKey,
   type LlmRecord,
   llmForUse,
   type MicSource,
@@ -56,6 +57,7 @@ export type SttFactory = (record: SttRecord, emit: (e: SttEvent) => void, tuning
 export interface TranslateDeps {
   /** null = opened outside the Even app (browser dev). */
   readonly bridge: TranslateBridge | null
+  readonly settingsCurrent?: () => Promise<boolean>
   readonly getSettings: () => Settings
   /** Subscribe to settings changes (store). */
   readonly subscribeSettings?: (fn: () => void) => () => void
@@ -692,6 +694,10 @@ export class TranslateController implements AppController {
   // ---- AppController (settings screens) ----
 
   async testLlm(record: LlmRecord): Promise<TestResult> {
+    if (this.d.settingsCurrent && !(await this.d.settingsCurrent()))
+      return { ok: false, message: '設定を確認できません。開き直してください。' }
+    if (containsIntegrationKey(record.endpoint.apiKey, this.d.getSettings()))
+      return { ok: false, message: '他の連携用のキーは使用できません' }
     const r = await (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings(), {
       db: this.d.db,
       now: this.now,
@@ -702,6 +708,10 @@ export class TranslateController implements AppController {
   }
 
   async testStt(record: SttRecord): Promise<TestResult> {
+    if (this.d.settingsCurrent && !(await this.d.settingsCurrent()))
+      return { ok: false, message: '設定を確認できません。開き直してください。' }
+    if (containsIntegrationKey(record.endpoint.apiKey, this.d.getSettings()))
+      return { ok: false, message: '他の連携用のキーは使用できません' }
     if (unsafeSpeechModel(record, this.d.getSettings())) return { ok: false, message: 'モデル名にキーは使えません' }
     if (this.d.getSettings().localSpeech) return { ok: false, message: '端末内の認識を選択中です。' }
     const r = await (this.d.testStt

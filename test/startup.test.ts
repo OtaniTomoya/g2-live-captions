@@ -419,6 +419,14 @@ it.each(['normal', 'privacy', 'selected'])(
     const previous = new AppDB()
     if (state !== 'normal') await previous.deletion.put({ scope: 'privacy', id: newResetId() })
     if (state === 'selected') {
+      await previous.todoistEpoch.put({ id: 'current', revision: crypto.randomUUID() })
+      await previous.taskSelections.put({
+        service: 'todoist',
+        account: 'personal',
+        list: 'project',
+        generation: 'project',
+        importStamp: 'old',
+      })
       await previous.googleTasksEpoch.put({ id: 'current', revision: 'owner' })
       await previous.taskSelections.put({
         service: 'google',
@@ -446,6 +454,7 @@ it.each(['normal', 'privacy', 'selected'])(
     expect(await data().store.db.placeConsent.count()).toBe(0)
     expect(data().store.get().settings.privateMode).toBe(state !== 'normal')
     expect(await data().store.db.taskSelections.count()).toBe(0)
+    expect((await data().store.db.todoistEpoch.get('current'))?.revision).toBeNull()
     expect((await data().store.db.googleTasksEpoch.get('current'))?.revision).toBeNull()
     expect(await data().store.db.places.count()).toBe(1)
     expect(JSON.parse(value)).toEqual({ version: 2, resetId: expect.any(String) })
@@ -1025,3 +1034,29 @@ it.each(['same', 'changed', 'removed', 'wrongWorker', 'zone', 'previousDay'])(
     }
   },
 )
+
+it('§251 keeps revoked Todoist credentials out of a stale settings write after verification', async () => {
+  const { bridge } = fixture()
+  let raw = ''
+  bridge.callEvenApp.mockImplementation(async () => raw)
+  bridge.setLocalStorage.mockImplementation(async (_: string, next: string) => {
+    raw = next
+    return true
+  })
+  const db = new AppDB(crypto.randomUUID())
+  try {
+    const first = await AppStore.open(bridgeKeyValueStore(bridge), db)
+    const record = { apiKey: 'a'.repeat(40), generation: crypto.randomUUID() }
+    await first.update((s) => ({ ...s, todoist: record }))
+    const stale = await AppStore.open(bridgeKeyValueStore(bridge), db)
+    const screen = stale.forScreens(() => true)
+    const saved = stale.get().settings
+    expect(await screen.verifyTodoist(saved)).toBe(true)
+    await first.update((s) => ({ ...s, todoist: null }))
+    expect(await screen.verifyTodoist(saved)).toBe(false)
+    await expect(stale.update((s) => ({ ...s, appearance: 'dark' }))).rejects.toThrow()
+    expect(JSON.parse(raw).todoist).toBeNull()
+  } finally {
+    await db.delete()
+  }
+})

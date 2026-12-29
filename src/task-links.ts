@@ -36,18 +36,19 @@ async function forgetLinks(db: AppDB, old: Selection) {
   await db.taskLinks.where('generation').equals(old.generation).delete()
 }
 
-export function resetGoogleTasks(db: AppDB) {
-  return db.transaction('rw', [db.googleTasksEpoch, db.taskSelections, db.taskLinks, db.deletion], async () => {
-    if (await db.deletion.get('all')) throw new TaskExpired()
-    const old = await db.taskSelections.get('google')
-    if (old) {
-      await forgetLinks(db, old)
-      await db.taskSelections.delete('google')
-    }
-    await db.googleTasksEpoch.put({ id: 'current', revision: null })
-  })
+export function resetTaskConnections(db: AppDB) {
+  return db.transaction(
+    'rw',
+    [db.todoistEpoch, db.googleTasksEpoch, db.taskSelections, db.taskLinks, db.deletion],
+    async () => {
+      if (await db.deletion.get('all')) throw new TaskExpired()
+      await db.taskLinks.clear()
+      await db.taskSelections.clear()
+      await db.todoistEpoch.put({ id: 'current', revision: null })
+      await db.googleTasksEpoch.put({ id: 'current', revision: null })
+    },
+  )
 }
-
 export function selectTaskList(
   db: AppDB,
   service: Service,

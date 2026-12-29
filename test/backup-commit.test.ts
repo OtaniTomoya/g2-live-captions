@@ -361,3 +361,15 @@ it('requires clearing a selected list before restoring an empty device', async (
   await restore()
   expect(await target.sessions.count()).toBe(1)
 })
+it.each([null, crypto.randomUUID()])(
+  '§251 restores history without importing or replacing the local Todoist generation %#',
+  async (revision) => {
+    const original = crypto.randomUUID()
+    await db.todoistEpoch.put({ id: 'current', revision: original })
+    await target.todoistEpoch.put({ id: 'current', revision })
+    expect(new TextDecoder().decode((await run()).bytes)).not.toContain(original)
+    await restore()
+    expect((await target.todoistEpoch.get('current'))?.revision).toBe(revision)
+    expect(await target.sessions.get(id)).toBeDefined()
+  },
+)

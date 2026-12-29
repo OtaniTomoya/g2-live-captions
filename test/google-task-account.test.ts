@@ -60,11 +60,11 @@ it('invalidates on full deletion', async () => {
   expect(await googleTaskAccountCurrent(db, account)).toBe(false)
 })
 
-import { resetGoogleTasks } from '../src/task-links'
+import { resetTaskConnections } from '../src/task-links'
 
 it('does not run a settings reset while a full deletion is pending', async () => {
   await db.deletion.put({ scope: 'all', id: newResetId() })
-  await expect(resetGoogleTasks(db)).rejects.toThrow(TaskExpired)
+  await expect(resetTaskConnections(db)).rejects.toThrow(TaskExpired)
   expect(await db.taskSelections.get('google')).toEqual(selected)
   expect(await googleTaskAccountCurrent(db, account)).toBe(true)
 })

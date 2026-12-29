@@ -14,6 +14,8 @@ import {
   type Settings,
   SettingsSchema,
   saveSettings,
+  todoistKeyConflict,
+  todoistRecord,
   validResetId,
 } from '../config'
 import {
@@ -36,6 +38,7 @@ import { googleTaskAccountCurrent, replaceGoogleTaskAccount } from '../google-ta
 import { BUILTIN_MODES, type Mode, sameModeLabel } from '../modes'
 import type { Retention } from '../retention'
 import { REFUSAL } from '../status'
+import { replaceTodoist, todoistCurrent } from '../todoist-account'
 
 const storageEstimate = z.object({ quota: z.number().positive(), usage: z.number().nonnegative() })
 
@@ -131,6 +134,9 @@ function sameMemory(a: Settings, b: Settings) {
   return !!left && a.defaultAgentId === b.defaultAgentId && JSON.stringify(left) === JSON.stringify(canonical(b))
 }
 
+function sameTodoist(a: Settings['todoist'], b: Settings['todoist']) {
+  return a?.generation === b?.generation && a?.apiKey === b?.apiKey
+}
 function sameTasksGrant(a: Settings['googleTasks'], b: Settings['googleTasks']) {
   return a?.generation === b?.generation && a?.origin === b?.origin && a?.envelope === b?.envelope
 }
@@ -301,14 +307,23 @@ export class AppStore {
     return p
   }
 
-  private async persistSettings(settings: Settings) {
+  private async persistSettings(settings: Settings, checked = false) {
+    // Settings share one native record. A stale screen must not resurrect a removed
+    // token or erase a newer connection when it writes an unrelated preference.
+    const baseline = this.data.settings.todoist
+    if (
+      !checked &&
+      sameTodoist(settings.todoist, baseline) &&
+      !sameTodoist((await loadSettings(this.kv, { verifyOnly: true })).todoist, baseline)
+    )
+      throw new ExpiredScreen()
     await saveSettings(this.kv, settings)
     this.startupOverrides = {}
   }
 
   /** `fn` runs against the latest committed settings, after every earlier queued write settled. */
-  update(fn: (s: Settings) => Settings): Promise<void> {
-    return this.writeSettings(fn)
+  update(fn: (s: Settings) => Settings, active?: () => boolean): Promise<void> {
+    return this.writeSettings(fn, false, undefined, active)
   }
   grantMemory(expected: Settings, active: () => boolean = () => true) {
     return this.writeSettings((s) => {
@@ -318,7 +333,12 @@ export class AppStore {
       return { ...s, memoryConsent: newResetId() }
     }, true)
   }
-  private writeSettings(fn: (s: Settings) => Settings, grant = false, guard?: () => Promise<void>): Promise<void> {
+  private writeSettings(
+    fn: (s: Settings) => Settings,
+    grant = false,
+    guard?: () => Promise<void>,
+    active: () => boolean = () => true,
+  ): Promise<void> {
     return this.queueSettings(async () => {
       if (guard) await guard()
       const proposed = fn(this.data.settings)
@@ -367,21 +387,47 @@ export class AppStore {
             await this.db.githubEpoch.put({ id: 'current', revision: next.github?.revision ?? null })
             await this.db.githubGrants.clear()
           })
+        const previousTodoist = this.data.settings.todoist
+        const todoistChanged = !sameTodoist(previousTodoist, next.todoist)
+        if (todoistChanged) {
+          if (
+            !active() ||
+            (previousTodoist && next.todoist) ||
+            (next.todoist &&
+              (next.privateMode ||
+                !todoistRecord.safeParse(next.todoist).success ||
+                todoistKeyConflict(next.todoist.apiKey, next)))
+          )
+            throw new ExpiredScreen()
+          const revision = (await this.db.todoistEpoch.get('current'))?.revision ?? null
+          const saved = (await loadSettings(this.kv, { verifyOnly: true })).todoist
+          if (!sameTodoist(saved, previousTodoist)) throw new ExpiredScreen()
+          if (revision !== null || previousTodoist) await replaceTodoist(this.db, revision, null, active)
+        }
         const previousTasks = this.data.settings.googleTasks
         const tasksChanged = previousTasks?.generation !== next.googleTasks?.generation
         if (tasksChanged) {
           const revision = (await this.db.googleTasksEpoch.get('current'))?.revision ?? null
-          const saved = (await loadSettings(this.kv, { verifyOnly: true })).googleTasks
-          if (!sameTasksGrant(saved, previousTasks)) throw new ExpiredScreen()
+          const persisted = await loadSettings(this.kv, { verifyOnly: true })
+          const saved = persisted.googleTasks
+          if (!sameTasksGrant(saved, previousTasks) || !sameTodoist(persisted.todoist, previousTodoist))
+            throw new ExpiredScreen()
           if (revision !== null || previousTasks) await replaceGoogleTaskAccount(this.db, revision, null, () => true)
         }
         const optOut = this.data.settings.privateMode && !next.privateMode
         const id = optOut ? newResetId() : null
         if (id) await this.db.deletion.put({ scope: 'privacy', id })
         if (guard) await guard()
-        await this.persistSettings(next)
+        if (todoistChanged && !active()) throw new ExpiredScreen()
+        await this.persistSettings(next, tasksChanged)
+        if (todoistChanged && next.todoist) {
+          const saved = (await loadSettings(this.kv, { verifyOnly: true })).todoist
+          if (!saved || !sameTodoist(saved, next.todoist)) throw new ExpiredScreen()
+          await replaceTodoist(this.db, null, saved.generation, active)
+        }
         if (tasksChanged && next.googleTasks) {
-          const saved = (await loadSettings(this.kv, { verifyOnly: true })).googleTasks
+          const persisted = await loadSettings(this.kv, { verifyOnly: true })
+          const saved = persisted.googleTasks
           if (!saved || !sameTasksGrant(saved, next.googleTasks)) throw new ExpiredScreen()
           await replaceGoogleTaskAccount(this.db, null, saved.generation, () => true)
         }
@@ -680,6 +726,16 @@ export class AppStore {
           saved.generation === record.generation
         )
       },
+      verifyTodoist: async (expected: Settings) => {
+        const record = expected.todoist
+        const current = () => active() && !this.data.settings.privateMode && this.data.settings === expected
+        if (!current()) return false
+        return (
+          (!record || (await todoistCurrent(this.db, record.generation))) &&
+          (await this.vaultSettingsCurrent(expected)) &&
+          current()
+        )
+      },
       verifyCalendar: async (
         record: NonNullable<Settings['calendar']>,
         service: 'calendar' | 'drive' | 'onedrive' | 'googleTasks' = 'calendar',
@@ -698,7 +754,7 @@ export class AppStore {
         )
       },
       subscribe: (fn: () => void) => this.subscribe(fn),
-      update: (fn: (s: Settings) => Settings) => edit(() => this.update(fn)),
+      update: (fn: (s: Settings) => Settings) => edit(() => this.update(fn, active)),
       saveConversationAI: (field: 'showSupport' | 'showMinutes', value: boolean) =>
         edit(() => this.saveConversationAI(field, value)),
       saveLensOff: (value: boolean) => edit(() => this.saveLensOff(value)),

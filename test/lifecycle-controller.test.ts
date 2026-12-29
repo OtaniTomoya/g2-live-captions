@@ -15779,3 +15779,22 @@ it.each([
     vi.unstubAllGlobals()
   }
 })
+
+it.each([true, false])('rejects Todoist credentials before unsaved provider tests, current=%s', async (current) => {
+  const settingsCurrent = vi.fn(async () => current)
+  const testStt = vi.fn(),
+    testLlm = vi.fn()
+  const env = setup({ deps: { testStt, testLlm, settingsCurrent } })
+  const s = env.settings()
+  const c = env.c
+  const apiKey = 'a'.repeat(40)
+  if (current) s.todoist = { apiKey, generation: crypto.randomUUID() }
+  const stt = structuredClone(s.sttProviders[0]!)
+  const llm = structuredClone(s.llmProviders[0]!)
+  stt.endpoint.apiKey = apiKey
+  llm.endpoint.apiKey = 'prefix' + apiKey
+  expect((await c.testStt(stt)).ok).toBe(false)
+  expect((await c.testLlm(llm)).ok).toBe(false)
+  expect(testStt).not.toHaveBeenCalled()
+  expect(testLlm).not.toHaveBeenCalled()
+})
