@@ -1034,7 +1034,11 @@ export class LifecycleController implements AppController {
     const ai = st.ai ?? conversationAI(this.d.getSettings().display)
     const run = this.newRun({
       id: row.id,
-      mode: { ...mode, useReferences: row.referencesAllowed === true && mode.useReferences === true },
+      mode: {
+        ...mode,
+        inboxes: row.inboxConsent && row.inboxConsent === mode.inboxes?.consent ? mode.inboxes : undefined,
+        useReferences: row.referencesAllowed === true && mode.useReferences === true,
+      },
       meeting: isCaptionsOnly(mode) ? undefined : offer.meeting,
       startedAt: row.startedAt,
       persisted: true,
@@ -2151,6 +2155,7 @@ export class LifecycleController implements AppController {
         await createSession(this.d.db, {
           id: run.id,
           referencesAllowed: mode.useReferences === true,
+          ...(mode.inboxes && { inboxConsent: mode.inboxes.consent }),
           modeId: mode.id,
           modeName: mode.name,
           startedAt: now,

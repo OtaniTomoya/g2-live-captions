@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { inboxRef } from './chesly-inboxes'
 import {
   cheslyOwner,
   cheslyToken,
@@ -27,15 +28,7 @@ const identity = z.object({
     scope: z.enum(['full', 'read']),
   }),
 })
-const account = z.object({
-  id: z
-    .string()
-    .max(160)
-    .regex(/^acct_[a-zA-Z0-9_-]+$/),
-  network: z
-    .string()
-    .max(80)
-    .regex(/^[A-Za-z0-9._-]+$/),
+const account = inboxRef.strip().extend({
   display_name: z
     .string()
     .trim()

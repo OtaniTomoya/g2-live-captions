@@ -15,6 +15,7 @@ import {
   type QuickAction,
   sameModeLabel,
 } from '../modes'
+import { InboxPanel } from './chesly-picker'
 import { evChecked, evValue, Hint, invalid, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import { ModeFilesPage } from './files'
@@ -474,6 +475,7 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
           builtin: false,
           vaultAuto: undefined,
           hindsight: undefined,
+          inboxes: undefined,
           cueAgent: undefined,
           actionAgent: undefined,
           namedLookup: false,
@@ -758,6 +760,9 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
           </ion-toggle>
         </ion-item>
       </ion-list>
+      {!env.controller.demo && stored && (settings.chesly || stored.inboxes) && (
+        <InboxPanel mode={stored} disabled={busy || dirty} />
+      )}
       {!env.controller.demo && generated && !stored && (
         <Hint>保管庫への自動保存は、この案を保存してから設定できます。</Hint>
       )}

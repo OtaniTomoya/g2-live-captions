@@ -41,7 +41,7 @@ import {
 } from '../db'
 import { sameDestination } from '../github-connection'
 import { googleTaskAccountCurrent, replaceGoogleTaskAccount } from '../google-task-account'
-import { BUILTIN_MODES, type Mode, sameModeLabel } from '../modes'
+import { BUILTIN_MODES, type Mode, ModeSchema, sameModeLabel } from '../modes'
 import { caldavAccount, todoistAccount } from '../personal-task-account'
 import { caldavOrigin, dashboardOrigin } from '../providers'
 import type { Retention } from '../retention'
@@ -596,6 +596,29 @@ export class AppStore {
     this.set({ modes })
   }
 
+  private setInboxes(settings: Settings, mode: Mode, grant: Mode['inboxes'], active: () => boolean) {
+    return this.queueSettings(async () => {
+      if (!active() || !(await this.connectionCurrent(settings, !grant)) || !active()) throw new ExpiredScreen()
+      if (grant && (settings.privateMode || !settings.chesly || grant.revision !== settings.chesly.revision))
+        throw new ConsentChanged()
+      const modes = await this.db.transaction('rw', [this.db.modes, this.db.deletion], async () => {
+        const row = ModeSchema.parse(await this.db.modes.get(mode.id))
+        if (
+          JSON.stringify(row) !== JSON.stringify(mode) ||
+          (grant ? await this.db.deletion.count() : await this.db.deletion.get('all')) ||
+          !active()
+        )
+          throw new ExpiredScreen()
+        const next = ModeSchema.parse({ ...row, inboxes: grant })
+        if (grant && !next.inboxes) throw new ConsentChanged()
+        await this.db.modes.update(mode.id, { inboxes: next.inboxes })
+        const result = await loadModes(this.db)
+        if (!active()) throw new ExpiredScreen()
+        return result
+      })
+      this.set({ modes })
+    })
+  }
   saveMode(m: Mode, edits?: ModeEdits, generated = false): Promise<void> {
     const editing = edits !== undefined || this.data.modes.some((x) => x.id === m.id)
     return this.queueSettings(() =>
@@ -610,7 +633,7 @@ export class AppStore {
           throw new ConsentChanged()
         if (!editing) {
           if ((grant || note) && (await this.db.modes.get(m.id))) throw new DuplicateMode()
-          return saveMode(this.db, m)
+          return saveMode(this.db, { ...m, inboxes: undefined })
         }
         const current = await this.db.modes.get(m.id)
         if (!current) throw new DeletedMode()
@@ -631,7 +654,7 @@ export class AppStore {
             current.vaultAuto?.consent !== this.data.modes.find((x) => x.id === m.id)?.vaultAuto?.consent)
         )
           throw new ConsentChanged()
-        await saveMode(this.db, next)
+        await saveMode(this.db, { ...next, inboxes: current.inboxes })
       }),
     )
   }
@@ -985,6 +1008,8 @@ export class AppStore {
         edit(() => this.saveConversationAI(field, value)),
       saveLensOff: (value: boolean) => edit(() => this.saveLensOff(value)),
       saveMic: (mic: MicSource, modeId?: string) => edit(() => this.saveMic(mic, modeId)),
+      setInboxes: (settings: Settings, mode: Mode, grant: Mode['inboxes'], current: () => boolean) =>
+        edit(() => this.setInboxes(settings, mode, grant, () => active() && current())),
       saveMode: (m: Mode, edits?: ModeEdits, generated = false) => edit(() => this.saveMode(m, edits, generated)),
       deleteMode: (id: string) => edit(() => this.deleteMode(id)),
       reorderModes: (ids: readonly string[], before?: string[]) => edit(() => this.reorderModes(ids, before)),
