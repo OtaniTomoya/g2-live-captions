@@ -23,7 +23,7 @@ export type Item = NonNullable<Awaited<ReturnType<typeof googleTaskObservation>>
 type Result<T> = Promise<T | { error: Failure }>
 type Page = { items: Item[]; unsupported: number; incomplete: boolean; next?: (renewed?: Source) => Result<Page> }
 export const googleFields = 'id,kind,etag,title,status,due,deadline,deleted,assignmentInfo'
-export function googleTaskItems(source: Source, list: string) {
+export function googleTaskItems(source: Source, list: string, view: 'sync' | 'open' = 'sync') {
   const { live, unsafe, get, failure } = taskReader(source)
   const { token, settings } = source
   function url(remote?: string) {
@@ -61,11 +61,11 @@ export function googleTaskItems(source: Source, list: string) {
       const path = url()
       path.search = new URLSearchParams({
         maxResults: '100',
-        showCompleted: 'true',
-        showHidden: 'true',
-        showDeleted: 'true',
+        showCompleted: String(view === 'sync'),
+        showHidden: String(view === 'sync'),
+        showDeleted: String(view === 'sync'),
         showAssigned: 'false',
-        fields: 'kind,nextPageToken,items(' + googleFields + ')',
+        fields: 'kind,nextPageToken,items(' + googleFields + (view === 'open' ? ',hidden' : '') + ')',
       }).toString()
       if (cursor && unsafe(cursor)) throw 'unsafe'
       if (cursor) path.searchParams.set('pageToken', cursor)
@@ -78,7 +78,12 @@ export function googleTaskItems(source: Source, list: string) {
         ids.add(row.id)
         const item = await googleTaskObservation(row, settings, token)
         if (!live()) throw 'cancelled'
-        if (item) items.push(item)
+        if (
+          item &&
+          (view === 'sync' ||
+            (item.value !== 'deleted' && !item.value.done && (row.hidden === undefined || row.hidden === false)))
+        )
+          items.push(item)
       }
       const next = result.nextPageToken
       if (next && (unsafe(next) || tokens.has(next))) throw 'unsafe'

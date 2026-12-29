@@ -297,6 +297,14 @@ export function gridLayout(period: string): PageLayout {
   ])
   return { ...layout, key: layout.key + period }
 }
+export function taskColumnsLayout() {
+  return page('start', [
+    text('trigger', 0, 0, 214, 7),
+    text('main', 220, 0, 356, 7, true),
+    text('footer', 0, 207, 576, 1),
+    bottomStatus(),
+  ])
+}
 export function hubTaskLayout(): PageLayout {
   return page('start', [text('main', 0, 0, 576, 7, true), text('footer', 0, 207, 576, 1), bottomStatus()])
 }

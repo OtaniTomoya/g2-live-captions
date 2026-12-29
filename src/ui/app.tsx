@@ -78,6 +78,7 @@ export function showStartup(
 /** Phone UI shell: tabs (§66), each with its own navigation stack (SPEC §11, §17.5). */
 
 export interface AppDeps {
+  lensTasks?: import('../google-task-lens').TaskLens
   agenda?: Agenda
   store: AppStore
   controller: AppController
@@ -280,6 +281,7 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
       deleteAll: () => erase(screens),
     }
     env = screens
+    deps.lensTasks?.bind(screens.store)
     render(
       <ion-app>
         <EnvProvider env={screens}>

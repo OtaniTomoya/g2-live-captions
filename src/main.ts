@@ -17,6 +17,7 @@ import {
 import { AppDB } from './db'
 import { startLayout } from './glasses/layout'
 import { GlassesRenderer } from './glasses/renderer'
+import { taskLens } from './google-task-lens'
 import { BridgeHost, wireFull } from './host'
 import { loadRestore, type SessionBridge } from './lifecycle/controller'
 import { placeTimeout } from './place'
@@ -300,6 +301,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
   }
   if (!host || !bridge) return
   const agenda = new Agenda()
+  const lensTasks = taskLens()
   const { main, translate } = wireFull(
     host,
     {
@@ -308,6 +310,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       meetingGeneration: () => (agenda.permitsMeeting() ? calendarGeneration(getSettings()) : undefined),
       sessionContext: () => agenda.context(),
       agenda,
+      lensTasks,
       resumeAgenda: agenda.resume,
       updateSettings: (fn) => store.update(fn),
       verifyWebdav: (settings, service) => store.verifyWebdav(settings, service),
@@ -326,7 +329,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
   try {
     await main.init(restore)
     if (releaseInput) await waitForLens(root, main.whenLensReady())
-    mountApp(root, { ...ui, controller: main, translate, agenda })
+    mountApp(root, { ...ui, controller: main, translate, agenda, lensTasks })
     releaseInput?.()
   } catch {
     showStartup(root, STORAGE_ERROR, () => location.reload())
