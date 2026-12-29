@@ -185,7 +185,7 @@ function Review({ id, settings, close }: Screen & { id: string }) {
 }
 type Sharing = { report: (failed: boolean) => void }
 
-import { webdavOrigin } from '../providers'
+import { obsidianOrigin, webdavOrigin } from '../providers'
 import { FolderPanel } from './folder-panel'
 import { GithubReceipt, GithubSend, WebdavReceipt } from './github-send'
 import { GithubSettings } from './github-settings'
@@ -207,7 +207,12 @@ export function VaultPage() {
         {keep}同期した資料は保管庫と別に残ります。どちらもバックアップには含まれません。端末の全データ削除で消えます。
       </Hint>
       {recovery}
-      {opened !== settings && importing !== settings && <WebdavSettings settings={settings} />}
+      {opened !== settings && importing !== settings && (
+        <>
+          <WebdavSettings settings={settings} />
+          <WebdavSettings service="obsidian" settings={settings} />
+        </>
+      )}
       {opened !== settings && importing !== settings && <GithubSettings settings={settings} />}
       {failed && <Hint>ZIPを共有できませんでした。共有先を確認してください。</Hint>}
       {message && <Hint>{message}</Hint>}
@@ -232,7 +237,7 @@ export function VaultPage() {
 function Entries({ settings, close, report }: Screen & Sharing) {
   const [removed, mark] = useState<string>()
   const { store, overlays } = useEnv()
-  const [sending, send] = useState<{ id: string; dav: boolean }>()
+  const [sending, send] = useState<{ id: string; service: 'webdav' | 'obsidian' | 'github' }>()
   const [chosen, choose] = useState<string>()
   const [busy, wait] = useState(false)
   const { anchor, active, signal, lock } = useExport(settings, close, () => {})
@@ -249,7 +254,7 @@ function Entries({ settings, close, report }: Screen & Sharing) {
         {notice}
         {subject ? (
           <GithubSend
-            dav={sending.dav}
+            service={sending.service}
             row={subject}
             settings={settings}
             active={active}
@@ -354,19 +359,29 @@ function Entries({ settings, close, report }: Screen & Sharing) {
                           {row.speech}
                         </div>
                       )}
+                      <WebdavReceipt row={row} service="obsidian" settings={settings} />
+                      {visible &&
+                        !row.source &&
+                        settings.obsidian &&
+                        settings.obsidian.origin === obsidianOrigin() &&
+                        !busy && (
+                          <ion-button fill="outline" onClick={() => send({ id: row.id, service: 'obsidian' })}>
+                            Obsidianへの送信内容を確認
+                          </ion-button>
+                        )}
                       <WebdavReceipt row={row} settings={settings} />
                       {visible &&
                         !row.source &&
                         settings.webdav &&
                         settings.webdav.origin === webdavOrigin() &&
                         !busy && (
-                          <ion-button fill="outline" onClick={() => send({ id: row.id, dav: true })}>
+                          <ion-button fill="outline" onClick={() => send({ id: row.id, service: 'webdav' })}>
                             WebDAVへの送信内容を確認
                           </ion-button>
                         )}
                       <GithubReceipt row={row} settings={settings} />
                       {visible && !row.source && settings.github && !busy && (
-                        <ion-button fill="outline" onClick={() => send({ id: row.id, dav: false })}>
+                        <ion-button fill="outline" onClick={() => send({ id: row.id, service: 'github' })}>
                           GitHubへの送信内容を確認
                         </ion-button>
                       )}

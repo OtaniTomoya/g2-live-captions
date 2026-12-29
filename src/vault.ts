@@ -7,29 +7,31 @@ import { hasVisibleText } from './file-text'
 import { addDocument, importText } from './files'
 import { hindsightSpeech } from './hindsight'
 
+const deliveryReceipt = z
+  .strictObject({
+    attempt: z.uuidv4(),
+    revision: z.uuidv4(),
+    started: z.int().nonnegative(),
+    status: z.enum([
+      'missingFile',
+      'different',
+      'pending',
+      'verified',
+      'matched',
+      'cancelled',
+      'access',
+      'missing',
+      'full',
+      'conflict',
+      'unknown',
+      'unsafe',
+      'failed',
+    ]),
+  })
+  .optional()
 const note = z.strictObject({
-  webdav: z
-    .strictObject({
-      attempt: z.uuidv4(),
-      revision: z.uuidv4(),
-      started: z.int().nonnegative(),
-      status: z.enum([
-        'missingFile',
-        'different',
-        'pending',
-        'verified',
-        'matched',
-        'cancelled',
-        'access',
-        'missing',
-        'full',
-        'conflict',
-        'unknown',
-        'unsafe',
-        'failed',
-      ]),
-    })
-    .optional(),
+  obsidian: deliveryReceipt,
+  webdav: deliveryReceipt,
   github: z
     .strictObject({
       attempt: z.uuidv4(),

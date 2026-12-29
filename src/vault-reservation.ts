@@ -2,7 +2,7 @@ import type { Settings } from './config'
 import type { AppDB } from './db'
 import { type VaultNote, vaultMarkdown } from './vault'
 
-type Service = 'github' | 'webdav'
+type Service = 'obsidian' | 'github' | 'webdav'
 type Outcome<S extends Service> = Exclude<NonNullable<VaultNote[S]>['status'], 'pending'>
 type Request<S extends Service> = {
   service: S

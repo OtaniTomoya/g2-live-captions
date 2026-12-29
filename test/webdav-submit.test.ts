@@ -149,3 +149,53 @@ it.each(['late404', 'changedConnection', 'large', 'extra', 'staleLarge', 'stream
     expect((await db.vault.get(note.id))?.webdav).toEqual(kind === 'late404' || kind === 'staleLarge' ? newer : receipt)
   },
 )
+
+import { OBSIDIAN_ORIGINS } from '../src/providers'
+
+it.each(['obsidian', 'webdav'] as const)(
+  'keeps concurrent remote receipts distinct when %s loses a response',
+  async (lost) => {
+    const peers = OBSIDIAN_ORIGINS as Set<string>
+    const peer = 'https://notes.example.org'
+    peers.add(peer)
+    try {
+      const token = 'g2obs_' + 'z'.repeat(43)
+      const both = { ...request, settings: { ...settings, obsidian: { origin: peer, apiKey: token, revision } } }
+      const network = vi.fn(async (url: string, init: RequestInit) => {
+        const obs = url.startsWith(peer + '/')
+        if (init.method === 'HEAD') return new Response(null, { status: 404 })
+        if (init.method === 'GET') return new Response(markdown)
+        if ((obs ? 'obsidian' : 'webdav') === lost) throw Error()
+        return new Response(null, { status: obs ? 204 : 201 })
+      })
+      vi.stubGlobal('fetch', network)
+      const other = lost === 'webdav' ? 'obsidian' : 'webdav'
+      expect(await Promise.all([submitWebdav(db, both, lost), submitWebdav(db, both, other)])).toEqual([
+        'unknown',
+        'verified',
+      ])
+      const row = (await db.vault.get(note.id))!
+      expect(row[lost]?.status).toBe('unknown')
+      expect(row[other]?.status).toBe('verified')
+      expect(row[lost]?.attempt).not.toBe(row[other]?.attempt)
+      const before = network.mock.calls.length
+      const read = { ...both, readOnly: true, note: { ...row, [lost]: undefined } }
+      expect(await submitWebdav(db, read, lost)).toBe('cancelled')
+      expect(network).toHaveBeenCalledTimes(before)
+      expect(await submitWebdav(db, { ...read, note: row }, lost)).toBe('matched')
+      expect(network.mock.calls.slice(before).map(([, i]) => i.method)).toEqual(['GET'])
+      const saved = await db.vault.get(note.id)
+      expect(saved?.[other]).toEqual(row[other])
+      expect(saved?.[lost]?.status).toBe('matched')
+      for (const [url, init] of network.mock.calls) {
+        const obs = url.startsWith(peer + '/')
+        expect(url).toBe((obs ? peer + '/vault/G2/' : origin + '/vault/') + 'G2-' + note.id + '.md')
+        expect(new Headers(init.headers).get('Authorization')).toBe(
+          obs ? 'Bearer ' + token : 'Basic ' + btoa('g2:' + settings.webdav!.apiKey),
+        )
+      }
+    } finally {
+      peers.clear()
+    }
+  },
+)

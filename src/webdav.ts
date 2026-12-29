@@ -1,7 +1,14 @@
 import { z } from 'zod'
-import { containsStoredKey, davKeyConflict, davPassword, type Settings } from './config'
+import {
+  containsStoredKey,
+  davKeyConflict,
+  davPassword,
+  obsidianKeyConflict,
+  obsidianToken,
+  type Settings,
+} from './config'
 import { abortable } from './llm/client'
-import { webdavOrigin } from './providers'
+import { obsidianOrigin, webdavOrigin } from './providers'
 import { BodyLimitExceeded, limitedBody } from './search'
 import { type VaultNote, vaultFilename, vaultMarkdown } from './vault'
 
@@ -33,27 +40,31 @@ type Result =
   | 'conflict'
   | 'unknown'
   | 'failed'
-export async function webdav(input: Access & (Test | Write)): Promise<Result> {
+type Input = Access & (Test | Write)
+export const webdav = (input: Input) => deliver(input, 'webdav')
+export const obsidian = (input: Input) => deliver(input, 'obsidian')
+async function deliver(input: Input, service: 'webdav' | 'obsidian'): Promise<Result> {
+  const dav = service === 'webdav'
+  const destination = dav ? webdavOrigin : obsidianOrigin
+  const saved = input.settings[service]
   const { origin, password, settings, active, signal } = input
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)])
   let dispatched = false
   try {
     if (
       !origin ||
-      !davPassword.safeParse(password).success ||
-      origin !== webdavOrigin() ||
-      davKeyConflict(password, settings) ||
-      (input.kind === 'probe'
-        ? !!settings.webdav
-        : settings.webdav?.apiKey !== password || settings.webdav.origin !== origin)
+      !(dav ? davPassword : obsidianToken).safeParse(password).success ||
+      origin !== destination() ||
+      (dav ? davKeyConflict : obsidianKeyConflict)(password, settings) ||
+      (input.kind === 'probe' ? !!saved : saved?.apiKey !== password || saved.origin !== origin)
     )
       return 'unsafe'
     if (input.kind === 'probe' && (!input.approved || !z.uuidv4().safeParse(input.id).success)) return 'cancelled'
     const name = input.kind === 'probe' ? 'check-' + input.id + '.md' : vaultFilename(input.note)
     const text = input.kind === 'probe' ? crypto.randomUUID() : vaultMarkdown(input.note, settings)
     if (!text || (input.kind === 'note' && (input.note.source || input.markdown !== text))) return 'unsafe'
-    const url = origin + '/vault/' + name
-    const encoded = btoa('g2:' + password)
+    const url = origin + (dav ? '/vault/' : '/vault/G2/') + name
+    const encoded = dav ? btoa('g2:' + password) : password
     const visible = text.replace(/[\s\p{Default_Ignorable_Code_Point}\p{Cf}\u2800]/gu, '')
     if (
       url.includes(password) ||
@@ -64,7 +75,7 @@ export async function webdav(input: Access & (Test | Write)): Promise<Result> {
     )
       return 'unsafe'
     const bytes = new TextEncoder().encode(text)
-    const allowed = () => !deadline.aborted && !settings.privateMode && active() && origin === webdavOrigin()
+    const allowed = () => !deadline.aborted && !settings.privateMode && active() && origin === destination()
     async function request(method: 'HEAD' | 'PUT' | 'GET', body = bytes) {
       if (!allowed()) throw Error()
       const put = method === 'PUT'
@@ -79,7 +90,7 @@ export async function webdav(input: Access & (Test | Write)): Promise<Result> {
           referrerPolicy: 'no-referrer',
           redirect: 'error',
           headers: {
-            Authorization: 'Basic ' + encoded,
+            Authorization: (dav ? 'Basic ' : 'Bearer ') + encoded,
             ...(put && { 'Content-Type': 'text/markdown; charset=utf-8', 'If-None-Match': '*' }),
           },
           ...(put && { body }),
@@ -105,17 +116,19 @@ export async function webdav(input: Access & (Test | Write)): Promise<Result> {
     } else {
       if (input.kind === 'note') {
         if (!(await abortable(input.current(), deadline))) return 'cancelled'
-        const head = await request('HEAD')
-        if (head.status === 401 || head.status === 403) return 'access'
-        if (head.status !== 404) return head.ok ? 'conflict' : 'failed'
-        if (!(await abortable(input.current(), deadline))) return 'cancelled'
+        if (dav) {
+          const head = await request('HEAD')
+          if (head.status === 401 || head.status === 403) return 'access'
+          if (head.status !== 404) return head.ok ? 'conflict' : 'failed'
+          if (!(await abortable(input.current(), deadline))) return 'cancelled'
+        }
       }
       const result = await request('PUT')
       if (result.status === 401 || result.status === 403) return 'access'
       if (result.status === 409) return 'missing'
       if (result.status === 507) return 'full'
       if (result.status === 412) return 'conflict'
-      if (result.status !== 201) return 'unknown'
+      if (result.status !== (dav ? 201 : 204)) return 'unknown'
       if (input.kind === 'probe' && (await request('PUT', new TextEncoder().encode('check-' + text))).status !== 412)
         return 'unsafe'
       if (input.kind === 'note' && !(await abortable(input.current(), deadline))) return 'unknown'

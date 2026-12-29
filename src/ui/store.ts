@@ -138,17 +138,17 @@ export class AppStore {
       ? s.memoryConsent
       : undefined
   }
-  async verifyWebdav(settings: Settings) {
-    const current = settings.webdav
+  async verifyWebdav(settings: Settings, service: 'webdav' | 'obsidian' = 'webdav') {
+    const current = settings[service]
     if (!current || settings.privateMode || this.deletion || settings !== this.data.settings) return false
     const saved = await loadSettings(this.kv, { verifyOnly: true })
     return (
       !this.deletion &&
       settings === this.data.settings &&
       !saved.privateMode &&
-      saved.webdav?.revision === current.revision &&
-      saved.webdav.origin === current.origin &&
-      saved.webdav.apiKey === current.apiKey
+      saved[service]?.revision === current.revision &&
+      saved[service].origin === current.origin &&
+      saved[service].apiKey === current.apiKey
     )
   }
   async verifyGithub(settings: Settings) {
@@ -567,7 +567,8 @@ export class AppStore {
           record.apiKey === row.apiKey
         )
       },
-      verifyWebdav: (settings: Settings) => active() && this.verifyWebdav(settings),
+      verifyWebdav: (settings: Settings, service?: 'webdav' | 'obsidian') =>
+        active() && this.verifyWebdav(settings, service),
       verifyGithub: (settings: Settings) => active() && this.verifyGithub(settings),
       verifyHindsight: (settings: Settings) => active() && this.verifyHindsight(settings),
       memoryDestination: () => this.memoryDestination(),
