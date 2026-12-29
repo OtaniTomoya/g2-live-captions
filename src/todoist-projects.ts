@@ -370,12 +370,20 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
   async function edit(
     title: string,
     before: Item,
+    merging: boolean,
     reserve: () => ReturnType<typeof import('./task-links').reserveLinkedWrite>,
   ) {
     const saved = structuredClone(before)
     const { remote, version, value } = saved
     const fresh = await linked(remote, version, value.done)
-    if ('error' in fresh || fresh.title !== title || !sameReview(saved, fresh.item) || !(await verified()) || !active())
+    if (
+      'error' in fresh ||
+      (merging && fresh.hasParent !== false) ||
+      fresh.title !== title ||
+      !sameReview(saved, fresh.item) ||
+      !(await verified()) ||
+      !active()
+    )
       throw 'changed'
     const reservation = await reserve()
     if (!active() || !(await verified()) || !active()) throw 'cancelled'

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { containsStoredKey, escapedStoredKey, type Settings } from './config'
 import { SECRET_FORMATS } from './secret-formats'
-import { validSharedTask } from './task-sync'
+import { type SharedTask, validSharedTask } from './task-sync'
 
 export const todoistId = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
 export function unsafeTodoist(value: string, settings: Settings, token: string) {
@@ -71,4 +71,14 @@ export async function todoistObservation(input: unknown, project: string, settin
   if (!Number.isSafeInteger(observed) || observed <= 0) return
   const version = 't' + observed + '_' + (completedAt ? Date.parse(completedAt) + '_' : '') + digest
   return { remote: id, version, value, scheduled: !!due, ...(completedAt ? { completedAt } : {}) }
+}
+
+export function todoistWriteExclusion(settings: Settings, token: string, value: SharedTask, previousTitle?: string) {
+  if (!validSharedTask(value, settings) || value.due?.startsWith('0000-')) return 'unsafe'
+  if (value.title === previousTitle) return
+  const visible = value.title.replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+  if (!visible || unsafeTodoist(visible, settings, token) || unsafeTodoist(value.title, settings, token))
+    return 'unsafe'
+  if (value.title.length > 1024) return 'length'
+  if (value.title.includes('@') || /^\*\s/u.test(value.title)) return 'format'
 }

@@ -88,6 +88,10 @@ it.each([
   'done',
   'mention',
   'heading',
+  'limit',
+  'long',
+  'yearZero',
+  'invisibleToken',
   'failed',
   'abandon',
   'recovery',
@@ -115,14 +119,20 @@ it.each([
   const item = await todoistObservation(old, 'work', settings)
   if (!item) throw Error()
   const title =
-    reason === 'mention'
-      ? '@担当'
-      : reason === 'heading'
-        ? '* 見出し'
-        : ['clear', 'deadline'].includes(reason)
-          ? '返却'
-          : '返す'
-  const due = ['both', 'deadline'].includes(reason) ? '2025-03-03' : null
+    reason === 'limit'
+      ? 'あ'.repeat(1024)
+      : reason === 'long'
+        ? 'あ'.repeat(1025)
+        : reason === 'invisibleToken'
+          ? token.split('').join(' ')
+          : reason === 'mention'
+            ? '@担当'
+            : reason === 'heading'
+              ? '* 見出し'
+              : ['clear', 'deadline'].includes(reason)
+                ? '返却'
+                : '返す'
+  const due = reason === 'yearZero' ? '0000-01-02' : ['both', 'deadline'].includes(reason) ? '2025-03-03' : null
   const expected = {
     ...row,
     revision: 2,
@@ -170,7 +180,7 @@ it.each([
   })
   if (reason === 'revoked') await db.todoistEpoch.put({ id: 'current', revision: null })
   if (reason === 'concurrent') await db.tasks.update(row.id, { revision: 3 })
-  const success = ['title', 'deadline', 'both', 'clear'].includes(reason)
+  const success = ['limit', 'title', 'deadline', 'both', 'clear'].includes(reason)
   if (success) await apply(input)
   else await expect(apply(input)).rejects.toBeDefined()
   const sent =
@@ -346,5 +356,72 @@ it.each(['matched', 'different', 'offline', 'edited', 'revoked', 'staleAttempt']
     expect((await db.tasks.get(row.id))?.title).toBe(reason === 'edited' ? 'さらに編集' : expected.title)
     if (['offline', 'revoked', 'staleAttempt'].includes(reason)) expect(send.mock.calls).toHaveLength(calls)
     expect(send.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+  },
+)
+
+it.each(['single', 'child', 'unknown', 'recovery', 'moved', 'missing'])(
+  'merges only independent remote changes including recovery on %s',
+  async (reason) => {
+    const { apply, reconcile } = todoistEdit(
+      db,
+      {
+        account,
+        token,
+        settings,
+        signal: new AbortController().signal,
+        current: () => true,
+        verifyTodoist: async () => true,
+      },
+      selection,
+    )
+    const due = '2025-03-04'
+    const initial = {
+      ...original,
+      deadline: { date: due },
+      parent_id: reason === 'child' ? 'parent' : reason === 'unknown' ? undefined : null,
+    }
+    const item = await todoistObservation(initial, 'work', settings)
+    if (!item) throw Error()
+    const expected = { ...row, revision: 2, title: '変更' }
+    await db.tasks.put(expected)
+    const approved = { title: expected.title, done: false, due }
+    let posts = 0
+    send.mockImplementation(async (url, init) => {
+      if (init?.method === 'POST') {
+        posts++
+        if (reason !== 'single') throw Error()
+        return Response.json({ ...initial, content: expected.title })
+      }
+      if (String(url).includes('/projects/')) return Response.json(project)
+      return Response.json({
+        results: [
+          posts
+            ? {
+                ...initial,
+                content: expected.title,
+                parent_id: reason === 'moved' ? 'parent' : reason === 'missing' ? undefined : null,
+              }
+            : initial,
+        ],
+      })
+    })
+    const out = apply({ expected, approved, item, title: project.name, stamp: link.stamp, exclusive: true })
+    if (reason === 'single') await out
+    else await expect(out).rejects.toBeDefined()
+    if (['child', 'unknown'].includes(reason)) {
+      expect(posts).toBe(0)
+      expect((await db.taskLinks.get(row.id))?.write).toBeUndefined()
+      return
+    }
+    const saved = await db.taskLinks.get(row.id)
+    if (reason !== 'single') {
+      const recovery = reconcile(row.id, saved!.write!.id)
+      if (reason === 'recovery') await recovery
+      else await expect(recovery).rejects.toBeDefined()
+    }
+    const ok = reason === 'single' || reason === 'recovery'
+    expect((await db.tasks.get(row.id))?.due).toBe(ok ? due : null)
+    expect(!!(await db.taskLinks.get(row.id))?.write).toBe(!ok)
+    expect(posts).toBe(1)
   },
 )

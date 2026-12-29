@@ -5,6 +5,7 @@ import { taskObservation, validSharedTask } from '../task-sync'
 import type { TaskRow } from '../tasks'
 import { compareTodoist } from '../todoist-comparison'
 import { todoistEdit } from '../todoist-edit'
+import { todoistWriteExclusion } from '../todoist-observation'
 import { todoistItems } from '../todoist-projects'
 import { Hint } from './common'
 import { useData, useEnv } from './env'
@@ -201,8 +202,18 @@ export function TodoistLinked({
     const { item, plan } = snapshot
     if (plan.kind !== 'updateRemote' && plan.kind !== 'updateBoth') return null
     if (plan.value.done !== item.value.done) return <Hint>完了・再開は Todoist で操作して取り込んでください。</Hint>
-    if (plan.value.title !== item.value.title && (plan.value.title.includes('@') || /^\*\s/u.test(plan.value.title)))
-      return <Hint>この件名は送信できません。</Hint>
+    if (plan.kind === 'updateBoth' && snapshot.hasParent !== false)
+      return <Hint>単独のタスクと確認できないため、変更をまとめられません。</Hint>
+    if (!settings.todoist) return null
+    const exclusion = todoistWriteExclusion(settings, settings.todoist.apiKey, plan.value, item.value.title)
+    if (exclusion)
+      return (
+        <Hint>
+          {exclusion === 'length'
+            ? '件名は1,024文字以内にしてください。絵文字などは複数文字として数えます。'
+            : 'この件名または期限は送信できません。'}
+        </Hint>
+      )
     return (
       <>
         {plan.kind === 'updateRemote' && (

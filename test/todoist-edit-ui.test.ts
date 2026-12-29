@@ -72,6 +72,10 @@ async function preview() {
 }
 it.each([
   'ok',
+  'limit',
+  'long',
+  'child',
+  'unknown',
   'cancel',
   'background',
   'done',
@@ -101,23 +105,29 @@ it.each([
   respond(task)
   await click(byId('tasks-apply'))
   await vi.waitFor(() => expect(top().textContent).toContain('端末に反映しました'))
+  const title = reason === 'limit' ? 'あ'.repeat(1024) : reason === 'long' ? 'あ'.repeat(1025) : '変更'
   const [link] = await db.taskLinks.toArray()
   await click(byText('閉じる', 'ion-button'))
   await db.tasks.update(link!.local, {
     revision: 2,
-    ...(reason === 'done' ? { status: 'done' as const } : reason === 'deadline' ? { due: null } : { title: '変更' }),
+    ...(reason === 'done' ? { status: 'done' as const } : reason === 'deadline' ? { due: null } : { title }),
   })
   await ready('tasks-compare')
   await click(byId('tasks-compare'))
   await ready('check-linked-0')
-  let current = { ...task, parent_id: null, section_id: null } as Record<string, unknown>
+  let current = {
+    ...task,
+    ...(['child', 'unknown'].includes(reason) && { deadline: null }),
+    parent_id: reason === 'child' ? 'parent' : reason === 'unknown' ? undefined : null,
+    section_id: null,
+  } as Record<string, unknown>
   let confirmed = false
   let posts = 0
   send.mockImplementation(async (url, init) => {
     if (init?.method === 'POST') {
       posts++
       if (reason === 'afterSend') await changeSettings()
-      current = { ...current, ...(reason === 'deadline' ? { deadline: null } : { content: '変更' }) }
+      current = { ...current, ...(reason === 'deadline' ? { deadline: null } : { content: title }) }
       if (['lost', 'reconcile', 'abandon'].includes(reason)) throw Error()
       return Response.json(current)
     }
@@ -126,6 +136,12 @@ it.each([
   })
   await click(byId('check-linked-0'))
   await vi.waitFor(() => expect(top().textContent).toContain('前回の照合内容'))
+  if (['long', 'child', 'unknown'].includes(reason)) {
+    expect(top().textContent).toContain(reason === 'long' ? '1,024' : '単独のタスク')
+    expect(top().querySelector('[data-testid="edit-linked"]')).toBeNull()
+    expect(posts).toBe(0)
+    return
+  }
   if (reason === 'done') {
     expect(top().textContent).toContain('完了・再開は Todoist')
     expect(posts).toBe(0)
@@ -143,7 +159,7 @@ it.each([
   await click(byId('edit-linked'))
   await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1))
   expect(prompt.mock.calls[0]![0].confirm).toContain('同時操作なし')
-  if (['ok', 'deadline', 'again'].includes(reason)) {
+  if (['ok', 'limit', 'deadline', 'again'].includes(reason)) {
     await vi.waitFor(() => expect(top().textContent).toContain('変更結果を確認しました'))
     if (reason === 'again') {
       await db.tasks.update(link!.local, { revision: 3, title: '変更2' })
