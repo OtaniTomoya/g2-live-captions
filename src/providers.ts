@@ -135,6 +135,9 @@ export function sttPresets(): readonly SttPreset[] {
 }
 export const GRAPH_ORIGIN = 'https://graph.microsoft.com'
 export const GITHUB_ORIGIN = 'https://api.github.com'
+export const TASKS_API = 'https://tasks.googleapis.com'
+export const TASKS_WORKERS: ReadonlySet<string> = new Set<string>()
+export const tasksOrigin = () => appService(TASKS_WORKERS)
 export const DOCS_ORIGIN = 'https://docs.googleapis.com'
 export const ONEDRIVE_WORKERS: ReadonlySet<string> = new Set<string>()
 export const oneDriveOrigin = () => appService(ONEDRIVE_WORKERS)
@@ -250,6 +253,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
     reserved(value, [
       ...[
         SPEECH_SERVERS,
+        TASKS_WORKERS,
         DRIVE_WORKERS,
         ONEDRIVE_WORKERS,
         CALENDAR_WORKERS,
@@ -273,6 +277,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
       ...CALENDAR_GOOGLE,
       GRAPH_ORIGIN,
       GITHUB_ORIGIN,
+      TASKS_API,
       DOCS_ORIGIN,
       ...LLM_ORIGINS,
       ...STT_ORIGINS,
@@ -296,7 +301,9 @@ export function allowedSearx(origin: string): boolean {
       ...CALENDAR_GOOGLE,
       GRAPH_ORIGIN,
       GITHUB_ORIGIN,
+      TASKS_API,
       DOCS_ORIGIN,
+      ...TASKS_WORKERS,
       ...DRIVE_WORKERS,
       ...ONEDRIVE_WORKERS,
       ...CALENDAR_WORKERS,
@@ -344,7 +351,9 @@ export function networkWhitelist(): readonly string[] {
       ...CALENDAR_GOOGLE,
       GRAPH_ORIGIN,
       GITHUB_ORIGIN,
+      TASKS_API,
       DOCS_ORIGIN,
+      ...TASKS_WORKERS,
       ...DRIVE_WORKERS,
       ...ONEDRIVE_WORKERS,
       ...CALENDAR_WORKERS,

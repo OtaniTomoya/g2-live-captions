@@ -16,7 +16,8 @@ const google = {
 }
 export const calendarScope = 'https://www.googleapis.com/auth/calendar.events.owned.readonly'
 export const driveScope = 'https://www.googleapis.com/auth/drive.file'
-export function googleClient(scope: typeof calendarScope | typeof driveScope) {
+export const tasksScope = 'https://www.googleapis.com/auth/tasks'
+export function googleClient(scope: typeof calendarScope | typeof driveScope | typeof tasksScope) {
   const tokens = z.object({
     access_token: z
       .string()

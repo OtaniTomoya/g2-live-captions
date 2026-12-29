@@ -1,0 +1,8 @@
+# Google Tasks authorization
+
+This optional Worker handles sign-in, renewal and revocation only. Google grants read, create, edit and delete access across all task lists. Explain this before sign-in. Keep list selection and task contents on the client. For phone pairing, add the dedicated origin to TASKS_WORKERS in src/providers.ts and to the app.json network whitelist. The phone communicates directly with tasks.googleapis.com for list discovery. The picker and task synchronization UI are pending.
+
+1. Create a separate Google Cloud project with the Google Tasks API enabled. Use a dedicated web OAuth client and only the [tasks scope](https://developers.google.com/workspace/tasks/auth). Register the exact HTTPS Worker origin followed by `/callback`. Never reuse the Calendar or Drive project or client.
+2. Use the Wrangler configuration in this directory with its own HTTPS hostname, TasksPair namespace and rate limit. Set SERVICE_ORIGIN to that origin and APP_ORIGIN to the exact HTTPS app origin. Use no trailing slash. Keep preview endpoints, request logging and tracing off, including at any upstream proxy.
+3. Set TASKS_CLIENT_ID, TASKS_CLIENT_SECRET and TASKS_ENVELOPE_KEY through the Worker secret store. Use a fresh independent 32-byte random key in standard base64. Never commit values. Losing this key requires reauthorization.
+4. Test with synthetic content and a dedicated test account. Check the scope on both exchange and refresh, single-use confirmation and independent revocation. If the scope is absent or unexpected, the Worker returns no tokens. Remove an unexpected grant from the Google account permissions page.

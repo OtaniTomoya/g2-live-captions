@@ -1,7 +1,15 @@
 import { render } from 'preact'
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'preact/hooks'
 import type { Agenda } from '../agenda'
-import { calendarClient, driveClient, oneDriveClient, revokeCalendar, revokeDrive } from '../calendar-connection'
+import {
+  calendarClient,
+  driveClient,
+  googleTasksClient,
+  oneDriveClient,
+  revokeCalendar,
+  revokeDrive,
+  revokeGoogleTasks,
+} from '../calendar-connection'
 import { eraseMail } from '../reminder-mail'
 import { watchReminders } from '../reminders'
 import { useChatExpiry } from './chat-history'
@@ -303,6 +311,9 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
     const microsoft = oneDriveClient(screens.store)
     let manualMicrosoft = !!microsoft.revocation
     microsoft.stop()
+    const tasks = googleTasksClient(screens.store)
+    tasks.stop()
+    let tasksRemoval = tasks.revocation
     const drive = driveClient(screens.store)
     drive.stop()
     let driveRemoval = drive.revocation
@@ -326,6 +337,8 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
           const mail = deps.store.get().settings.mail
           if (mail) removal = eraseMail(mail)
           manualMicrosoft ||= !!deps.store.get().settings.onedrive
+          const tasksRecord = deps.store.get().settings.googleTasks
+          if (tasksRecord) tasksRemoval ??= revokeGoogleTasks(tasksRecord)
           const driveRecord = deps.store.get().settings.drive
           if (driveRecord) driveRemoval ??= revokeDrive(driveRecord)
           const record = deps.store.get().settings.calendar
@@ -346,10 +359,12 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
       deps.translate?.clearPrivateData()
       revocation ??= removing
       if (revocation) showStartup(root, 'スマホ内のデータを削除しました。カレンダーの許可を解除しています…')
+      if (tasksRemoval) showStartup(root, 'スマホ内のデータを削除しました。Google Tasksの許可を解除しています…')
       if (driveRemoval) showStartup(root, 'スマホ内のデータを削除しました。ドライブの許可を解除しています…')
       if (removal) showStartup(root, 'スマホ内のデータを削除しました。通知メールの予約を取り消しています…')
       const notice = await removal
       const manual =
+        (tasksRemoval && !(await tasksRemoval) ? 'GoogleアカウントでGoogle Tasksの許可を取り消してください。' : '') +
         (manualMicrosoft ? 'MicrosoftアカウントでOneDriveの許可を取り消してください。' : '') +
         (revocation && !(await revocation) ? 'Googleアカウントでカレンダーの許可を取り消してください。' : '') +
         (driveRemoval && !(await driveRemoval) ? 'Googleアカウントでドライブの許可を取り消してください。' : '')

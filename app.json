@@ -42,6 +42,7 @@
         "https://www.googleapis.com",
         "https://graph.microsoft.com",
         "https://docs.googleapis.com",
+        "https://tasks.googleapis.com",
         "https://oauth2.googleapis.com",
         "https://www.wikidata.org",
         "https://commons.wikimedia.org",

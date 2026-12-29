@@ -32,6 +32,7 @@ import {
   saveMode,
 } from '../db'
 import { sameDestination } from '../github-connection'
+import { googleTaskAccountCurrent, replaceGoogleTaskAccount } from '../google-task-account'
 import { BUILTIN_MODES, type Mode, sameModeLabel } from '../modes'
 import type { Retention } from '../retention'
 import { REFUSAL } from '../status'
@@ -128,6 +129,10 @@ function sameMemory(a: Settings, b: Settings) {
   const canonical = (s: Settings) => agentRecord.safeParse(s.agents.find((r) => r.id === s.defaultAgentId)).data
   const left = canonical(a)
   return !!left && a.defaultAgentId === b.defaultAgentId && JSON.stringify(left) === JSON.stringify(canonical(b))
+}
+
+function sameTasksGrant(a: Settings['googleTasks'], b: Settings['googleTasks']) {
+  return a?.generation === b?.generation && a?.origin === b?.origin && a?.envelope === b?.envelope
 }
 
 export class AppStore {
@@ -362,11 +367,24 @@ export class AppStore {
             await this.db.githubEpoch.put({ id: 'current', revision: next.github?.revision ?? null })
             await this.db.githubGrants.clear()
           })
+        const previousTasks = this.data.settings.googleTasks
+        const tasksChanged = previousTasks?.generation !== next.googleTasks?.generation
+        if (tasksChanged) {
+          const revision = (await this.db.googleTasksEpoch.get('current'))?.revision ?? null
+          const saved = (await loadSettings(this.kv, { verifyOnly: true })).googleTasks
+          if (!sameTasksGrant(saved, previousTasks)) throw new ExpiredScreen()
+          if (revision !== null || previousTasks) await replaceGoogleTaskAccount(this.db, revision, null, () => true)
+        }
         const optOut = this.data.settings.privateMode && !next.privateMode
         const id = optOut ? newResetId() : null
         if (id) await this.db.deletion.put({ scope: 'privacy', id })
         if (guard) await guard()
         await this.persistSettings(next)
+        if (tasksChanged && next.googleTasks) {
+          const saved = (await loadSettings(this.kv, { verifyOnly: true })).googleTasks
+          if (!saved || !sameTasksGrant(saved, next.googleTasks)) throw new ExpiredScreen()
+          await replaceGoogleTaskAccount(this.db, null, saved.generation, () => true)
+        }
         if (grant && memoryConsent) {
           const generation = memoryConsent
           await this.db.transaction('rw', this.db.memoryGrants, this.db.deletion, async () => {
@@ -622,7 +640,7 @@ export class AppStore {
         previous: NonNullable<Settings['calendar']>,
         next: NonNullable<Settings['calendar']>,
         current: () => boolean,
-        service: 'calendar' | 'drive' | 'onedrive' = 'calendar',
+        service: 'calendar' | 'drive' | 'onedrive' | 'googleTasks' = 'calendar',
       ) =>
         edit(() =>
           this.queueSettings(async () => {
@@ -635,6 +653,17 @@ export class AppStore {
               previous.origin !== next.origin
             )
               throw new ExpiredScreen()
+            if (service === 'googleTasks') {
+              const persisted = await loadSettings(this.kv, { verifyOnly: true })
+              if (
+                persisted.privateMode ||
+                !sameTasksGrant(persisted.googleTasks, previous) ||
+                !(await googleTaskAccountCurrent(this.db, previous.generation)) ||
+                !active() ||
+                !current()
+              )
+                throw new ExpiredScreen()
+            }
             await this.persistSettings({ ...settings, [service]: next })
             // Settings identity owns drafts and in-flight work. Only the opaque credential changed.
             settings[service] = next
@@ -653,11 +682,12 @@ export class AppStore {
       },
       verifyCalendar: async (
         record: NonNullable<Settings['calendar']>,
-        service: 'calendar' | 'drive' | 'onedrive' = 'calendar',
+        service: 'calendar' | 'drive' | 'onedrive' | 'googleTasks' = 'calendar',
       ) => {
         if (!active() || this.data.settings[service] !== record) return false
         const persisted = await loadSettings(this.kv, { verifyOnly: true })
         if (service !== 'calendar' && persisted.privateMode) return false
+        if (service === 'googleTasks' && !(await googleTaskAccountCurrent(this.db, record.generation))) return false
         const saved = persisted[service]
         return (
           active() &&

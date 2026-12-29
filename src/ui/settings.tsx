@@ -169,12 +169,11 @@ export function SettingsPage() {
           <ion-label>エージェント接続</ion-label>
           <ion-note slot="end">{settings.agents.length}件</ion-note>
         </ion-item>
-        <ion-item
-          button={true}
-          detail={true}
-          onClick={go(<CalendarPage microsoft={true} />)}
-          data-testid="nav-onedrive"
-        >
+        <ion-item button={true} detail={true} onClick={go(<CalendarPage tasks />)} data-testid="nav-googleTasks">
+          <ion-label>Google Tasks</ion-label>
+          <ion-note slot="end">{settings.googleTasks ? '連携情報あり' : '未連携'}</ion-note>
+        </ion-item>
+        <ion-item button detail onClick={go(<CalendarPage microsoft={true} />)} data-testid="nav-onedrive">
           <ion-label>OneDrive</ion-label>
           <ion-note slot="end">{settings.onedrive ? '連携情報あり' : '未連携'}</ion-note>
         </ion-item>
@@ -725,7 +724,7 @@ export function DataPage() {
           : ''
       const ok = await env.overlays.confirm({
         header: 'すべてのデータを削除しますか',
-        message: `${env.store.get().settings.onedrive ? ONEDRIVE_REMOVAL : ''}${warning}${remote}${backupOrigin() ? `保存先のバックアップは残ります。必要なら「${env.store.get().settings.privateMode ? '保存先の削除手続き' : 'バックアップを管理'}」で先に削除してください。` : ''}会話、保存した音声、端末内のモデル、登録した声、議事録、${savedItems}、プロフィール、ノート、Obsidian 保管庫、資料、チャット履歴、翻訳、モード、設定、カレンダーの連携情報と予定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。台本転送サービスの原稿は削除されません。${env.store.get().settings.obsidian ? 'Obsidianのファイルは残ります。専用トークンはPCで失効させてください。' : ''}${env.store.get().settings.webdav ? 'WebDAVのファイルは残ります。専用パスワードはサーバーで失効させてください。' : ''}${env.store.get().settings.github ? 'GitHubのファイルと履歴は残ります。トークンはGitHubで失効させてください。' : ''}${env.store.get().settings.hindsight ? 'Hindsightに送信済みの内容は残ります。' : ''}${env.store.get().settings.audience ? '質問受付は停止しません。先に終了しない場合、開始から最長12時間は質問や名前を閲覧・投稿できます。' : ''}${env.store.get().settings.mail ? '通知メールの取消も試みます。通信失敗時などはメールが届く場合があります。停止には配信元を無効にしてください。' : ''}`,
+        message: `${env.store.get().settings.googleTasks ? 'Google Tasksの許可の取消を試みます。Googleのタスクは残ります。' : ''}${env.store.get().settings.onedrive ? ONEDRIVE_REMOVAL : ''}${warning}${remote}${backupOrigin() ? `保存先のバックアップは残ります。必要なら「${env.store.get().settings.privateMode ? '保存先の削除手続き' : 'バックアップを管理'}」で先に削除してください。` : ''}会話、保存した音声、端末内のモデル、登録した声、議事録、${savedItems}、プロフィール、ノート、Obsidian 保管庫、資料、チャット履歴、翻訳、モード、設定、カレンダーの連携情報と予定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。台本転送サービスの原稿は削除されません。${env.store.get().settings.obsidian ? 'Obsidianのファイルは残ります。専用トークンはPCで失効させてください。' : ''}${env.store.get().settings.webdav ? 'WebDAVのファイルは残ります。専用パスワードはサーバーで失効させてください。' : ''}${env.store.get().settings.github ? 'GitHubのファイルと履歴は残ります。トークンはGitHubで失効させてください。' : ''}${env.store.get().settings.hindsight ? 'Hindsightに送信済みの内容は残ります。' : ''}${env.store.get().settings.audience ? '質問受付は停止しません。先に終了しない場合、開始から最長12時間は質問や名前を閲覧・投稿できます。' : ''}${env.store.get().settings.mail ? '通知メールの取消も試みます。通信失敗時などはメールが届く場合があります。停止には配信元を無効にしてください。' : ''}`,
         confirm: 'すべて削除',
         destructive: true,
       })
@@ -737,7 +736,8 @@ export function DataPage() {
   return (
     <Page title="データを削除" back={true}>
       <Hint>
-        スマホ内のデータを削除します。{ONEDRIVE_REMOVAL}カレンダーやGoogle
+        スマホ内のデータを削除します。{ONEDRIVE_REMOVAL}Google Tasks
+        の許可が残る場合はGoogleアカウントで取り消してください。カレンダーやGoogle
         ドライブの連携中は、それぞれGoogleの許可の解除も試みます。解除できない場合はGoogleアカウントで許可を取り消してください。共有した文章や接続先に送ったデータは消せません。グラスの接続が切れていると、再接続まで前の表示が残ることがあります。
       </Hint>
       <ion-list inset={true}>

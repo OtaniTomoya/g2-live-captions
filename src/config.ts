@@ -449,6 +449,7 @@ export const DEFAULT_SETTINGS = {
   audience: null,
   mail: null,
   calendar: null,
+  googleTasks: null,
   onedrive: null,
   drive: null,
   weather: null,
@@ -515,6 +516,7 @@ export const SettingsSchema = z.object({
   audience: audienceRecord.nullable().catch(null),
   mail: mailRecord.nullable().catch(null),
   calendar: calendarRecord.catch(null),
+  googleTasks: calendarRecord.catch(null),
   onedrive: calendarRecord.catch(null),
   drive: calendarRecord.catch(null),
   search: searchSchema.catch(({ input }) => {
@@ -947,6 +949,11 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
   if (!audienceRecord.nullable().safeParse(s.audience)) throw new Error('質問受付の設定を確認してください。')
   if (!mailRecord.nullable().safeParse(s.mail)) throw new Error('通知メールの設定を確認してください。')
   if (
+    !calendarRecord.safeParse(s.googleTasks).success ||
+    (s.googleTasks && [s.onedrive?.envelope, s.drive?.envelope, s.calendar?.envelope].includes(s.googleTasks.envelope))
+  )
+    throw Error('Google Tasksの連携情報を確認してください。')
+  if (
     !calendarRecord.safeParse(s.onedrive).success ||
     (s.onedrive && [s.drive?.envelope, s.calendar?.envelope].includes(s.onedrive.envelope))
   )
@@ -999,6 +1006,7 @@ export function withoutKeys(s: Settings): Settings {
     audience: null,
     mail: null,
     calendar: null,
+    googleTasks: null,
     onedrive: null,
     drive: null,
     weather: null,
@@ -1047,6 +1055,7 @@ export function redact(text: string, s: Settings): string {
   if (s.scriptService) keys.add(s.scriptService.apiKey)
   if (s.audience) keys.add(s.audience.apiKey)
   if (s.mail) keys.add(s.mail.apiKey)
+  if (s.googleTasks) keys.add(s.googleTasks.envelope)
   if (s.onedrive) keys.add(s.onedrive.envelope)
   if (s.drive) keys.add(s.drive.envelope)
   if (s.calendar) keys.add(s.calendar.envelope)
@@ -1086,6 +1095,7 @@ function matchesStoredKey(settings: Settings, matches: (key: string) => boolean)
     (!!settings.scriptService && matches(settings.scriptService.apiKey)) ||
     (!!settings.audience && matches(settings.audience.apiKey)) ||
     (!!settings.mail && matches(settings.mail.apiKey)) ||
+    (!!settings.googleTasks && matches(settings.googleTasks.envelope)) ||
     (!!settings.onedrive && matches(settings.onedrive.envelope)) ||
     (!!settings.drive && matches(settings.drive.envelope)) ||
     (!!settings.calendar && matches(settings.calendar.envelope)) ||
