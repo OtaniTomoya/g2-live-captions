@@ -98,3 +98,29 @@ it('refuses late confirmation after the editor expires', async () => {
   expect(h.store.get().settings.chesly).toBeNull()
   expect(top().textContent).not.toContain(account.display_name)
 })
+it.each(['all', 'privacy'] as const)('blocks cross-view pending %s before a second discovery', async (scope) => {
+  const { h, fetch } = await setup()
+  await h.db.deletion.put({ scope, id: 'other' })
+  await click(byText('再確認して保存'))
+  await vi.waitFor(() => expect(top().textContent).not.toContain(account.display_name))
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(h.store.get().settings.chesly).toBeNull()
+})
+it('accepts a key identifier with a key_ prefix through storage', async () => {
+  const { h, fetch } = await setup()
+  await click(byText('閉じる'))
+  await click(byText('接続を設定'))
+  fetch.mockImplementation(async (url) =>
+    Response.json(
+      url.endsWith('/me')
+        ? { user: { id: 'usr_demo' }, key: { id: 'key_12345678', scope: 'read' } }
+        : { accounts: [account] },
+    ),
+  )
+  await ion($('ion-input[label="Chesly API キー"]'), 'ionInput', { value: key })
+  await click(byText('権限と受信箱を確認'))
+  await vi.waitFor(() => expect(top().textContent).toContain(account.display_name))
+  await click(byText('再確認して保存'))
+  await vi.waitFor(() => expect(h.store.get().settings.chesly?.owner.key).toBe('key_12345678'))
+  expect((await loadSettings(h.kv)).chesly?.owner.key).toBe('key_12345678')
+})

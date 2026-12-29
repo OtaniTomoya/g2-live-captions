@@ -189,12 +189,20 @@ export class AppStore {
         JSON.stringify(SettingsSchema.parse({ ...settings, ...this.startupOverrides }))
     )
   }
+  private async connectionCurrent(settings: Settings) {
+    return (
+      (await this.vaultSettingsCurrent(settings)) &&
+      !(await this.db.deletion.count()) &&
+      !this.deletion &&
+      settings === this.data.settings
+    )
+  }
   updateVaultConnection(expected: Settings, active: () => boolean, fn: (s: Settings) => Settings) {
     return this.writeSettings(
       fn,
       false,
       async () => {
-        if (!(await this.vaultSettingsCurrent(expected)) || !active()) throw new ExpiredScreen()
+        if (!(await this.connectionCurrent(expected)) || !active()) throw new ExpiredScreen()
       },
       active,
     )
@@ -830,7 +838,7 @@ export class AppStore {
         )
       },
       vaultSettingsCurrent: async (settings: Settings) =>
-        active() && (await this.vaultSettingsCurrent(settings)) && active(),
+        active() && (await this.connectionCurrent(settings)) && active(),
       updateVaultConnection: (expected: Settings, current: () => boolean, fn: (s: Settings) => Settings) =>
         edit(() => this.updateVaultConnection(expected, () => active() && current(), fn)),
       verifyWebdav: (settings: Settings, service?: 'webdav' | 'obsidian') =>

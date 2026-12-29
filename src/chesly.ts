@@ -1,5 +1,12 @@
 import { z } from 'zod'
-import { cheslyOwner, cheslyToken, containsStoredKey, type Settings, transientKeyConflict } from './config'
+import {
+  cheslyOwner,
+  cheslyToken,
+  containsStoredKey,
+  type Settings,
+  transientKeyConflict,
+  unsafeCheslyOwner,
+} from './config'
 import { abortable } from './llm/client'
 import { CHESLY_API } from './providers'
 import { limitedBody } from './search'
@@ -34,7 +41,7 @@ const account = z.object({
     .trim()
     .min(1)
     .max(150)
-    .regex(/^[^\p{Cc}\p{Cf}]+$/u)
+    .refine((v) => !/[\p{Cc}\p{Cf}]/u.test(v.replaceAll('\u200D', '')))
     .nullable(),
   status: z.enum(['connected', 'disconnected', 'needs_attention']),
 })
@@ -109,7 +116,8 @@ export async function discoverChesly({
       [s, s.normalize('NFKC')].some(
         (value) => known(value) || containsStoredKey(value, settings) || value.includes(token),
       )
-    if (unsafe(owner.user) || unsafe(owner.key)) return { error: 'unsafe' }
+    if (unsafeCheslyOwner(owner, settings) || owner.user.includes(token) || owner.key.includes(token))
+      return { error: 'unsafe' }
     if (expected && (owner.user !== expected.user || owner.key !== expected.key || owner.scope !== expected.scope))
       return { error: 'changed' }
     const inbox = await get('/v1/accounts')

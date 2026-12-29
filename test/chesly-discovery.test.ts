@@ -219,3 +219,10 @@ it('refuses stored key reuse in an integration', async () => {
     loadSettings({ get: async () => JSON.stringify(settings), set: async () => false }),
   ).rejects.toBeInstanceOf(UnreadableSettings)
 })
+it('allows joined emoji while rejecting directional overrides', async () => {
+  const label = '家族 👨‍👩‍👧'
+  setup([{ ...inbox, display_name: label }])
+  expect(await discoverChesly(opts())).toMatchObject({ accounts: [{ display_name: label }] })
+  setup([{ ...inbox, display_name: 'abc\u202Etest' }])
+  expect(await discoverChesly(opts())).toHaveProperty('error')
+})

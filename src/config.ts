@@ -937,15 +937,15 @@ export function caldavKeyConflict(password: string, settings: Settings) {
 export function homeKeyConflict(token: string, settings: Settings) {
   return matchesStoredKey({ ...settings, home: null }, (key) => !!key && (key.includes(token) || token.includes(key)))
 }
+export function unsafeCheslyOwner(owner: z.infer<typeof cheslyOwner>, s: Settings) {
+  // key_ may identify the key record itself. Still inspect the suffix for embedded credentials.
+  return [owner.user, owner.key].some(
+    (v) => containsStoredKey(v, s) || SECRET_FORMATS.some((re) => v.replace(/^key_/, '').search(re) >= 0),
+  )
+}
 function unsafeChesly(s: Settings) {
   const c = s.chesly
-  return (
-    !!c &&
-    (transientKeyConflict(c.apiKey, { ...s, chesly: null }) ||
-      [c.owner.user, c.owner.key].some(
-        (v) => containsStoredKey(v, s) || SECRET_FORMATS.some((re) => v.search(re) >= 0),
-      ))
-  )
+  return !!c && (transientKeyConflict(c.apiKey, { ...s, chesly: null }) || unsafeCheslyOwner(c.owner, s))
 }
 function unsafeHome(s: Settings) {
   const record = s.home
