@@ -9,7 +9,10 @@ import { TaskExpired, type TaskRow } from './tasks'
 import { todoistCurrent } from './todoist-account'
 import type { todoistItems } from './todoist-projects'
 
-type Reader = ReturnType<typeof googleTaskItems> | ReturnType<typeof todoistItems>
+type Reader =
+  | ReturnType<typeof googleTaskItems>
+  | ReturnType<typeof todoistItems>
+  | ReturnType<ReturnType<typeof todoistItems>['completed']>
 type Owner = {
   db: AppDB
   settings: Settings
@@ -41,7 +44,8 @@ export async function reviewImport(owner: Owner, chosen: Selection, observation:
   const todoist = selection.service === 'todoist'
   if (
     reader.service !== selection.service ||
-    (reader.service === 'todoist' && (reader.generation !== selection.generation || value === 'deleted' || value.done))
+    (reader.service === 'todoist' &&
+      (reader.generation !== selection.generation || value === 'deleted' || value.done !== 'range' in reader))
   )
     throw new TaskExpired()
   const current = () =>

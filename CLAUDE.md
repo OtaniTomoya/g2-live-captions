@@ -277,3 +277,4 @@ module.
 - §252 src/ui/todoist.tsx owns the phone token editor and offline disconnect. src/ui/store.ts guards activation and cleanup. See test/todoist-ui.test.tsx.
 - §253 src/ui/task-picker.tsx and src/task-choice.ts are shared by Google Tasks and Todoist. See test/todoist-picker.test.ts.
 - §§254–255 src/todoist-projects.ts and src/todoist-observation.ts read active Todoist tasks. Shared approval and UI in src/task-import.ts and src/ui/task-inbox.tsx. See test/todoist-{observation,inbox}.test.ts.
+- §256 src/todoist-projects.ts and src/todoist-observation.ts verify completed items. src/ui/task-inbox.tsx and src/task-import.ts handle completion windows and reopening. See test/todoist-{observation,inbox}.test.ts.

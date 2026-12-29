@@ -214,3 +214,135 @@ it.each([
   expect(await verify((await observe())!)).toEqual({ error })
   expect(send).toHaveBeenCalledTimes(2)
 })
+
+const interval = { since: '2026-12-01T12:00:00.000Z', until: '2026-12-29T12:00:00.000Z' }
+const finished = { ...sample, checked: true, completed_at: '2026-12-29T09:10:10.125456Z' }
+it.each([
+  [interval.since, true],
+  [interval.until, false],
+  ['2026-12-29T11:59:59.999999Z', true],
+  ['2026-12-01T11:59:59.999999Z', false],
+  ['2026-12-29T13:00:00+01:00', false],
+  ['2026-12-29', false],
+  [null, false],
+] as const)('checks the half-open completion interval at %s', async (completed_at, eligible) => {
+  const item = await todoistObservation({ ...finished, completed_at }, 'personal', settings, interval)
+  expect(item?.value.done === true).toBe(eligible)
+})
+it.each([
+  { checked: false },
+  { is_deleted: true },
+  { due: { is_recurring: true } },
+  { responsible_uid: 'someone' },
+  { project_id: 'other' },
+])('rejects inconsistent or unsupported completions %#', async (patch) => {
+  expect(await todoistObservation({ ...finished, ...patch }, 'personal', settings, interval)).toBeUndefined()
+})
+it.each(['reopened', 'missing', 'changed', 'ambiguous', 'incomplete', 'unchanged'])(
+  'verifies the completion against both feeds on %s',
+  async (reason) => {
+    const { page, send, completed } = setup()
+    const reader = completed(interval)
+    page({ items: [finished] })
+    const result = await reader.load()
+    if ('error' in result) throw Error()
+    expect(result.items[0]?.value.done).toBe(true)
+    const path = new URL(String(send.mock.calls[1]?.[0]))
+    expect(path.pathname).toBe('/api/v1/tasks/completed/by_completion_date')
+    expect(path.searchParams.get('project_id')).toBe('personal')
+    expect(path.searchParams.get('since')).toBe(interval.since)
+    expect(path.searchParams.get('until')).toBe(interval.until)
+    const rows =
+      reason === 'missing'
+        ? []
+        : reason === 'changed'
+          ? [{ ...finished, description: '変更' }]
+          : reason === 'ambiguous'
+            ? [finished, finished]
+            : [finished]
+    page({ items: rows, ...(reason === 'incomplete' ? { next_cursor: 'more' } : {}) })
+    page({ results: reason === 'reopened' ? [sample] : [] })
+    const verified = await reader.verify(result.items[0]!)
+    if (reason === 'unchanged') {
+      expect(verified).toEqual(result.items[0])
+      expect(send.mock.calls[7]?.[0]).toBe(tasksUrl + '&ids=one')
+    } else expect(verified).toHaveProperty('error')
+  },
+)
+
+it.each([
+  { ...interval, since: interval.until },
+  { ...interval, until: '2026-12-29T12:00:00.001Z' },
+  { ...interval, until: 'invalid' },
+  { ...interval, since: '2026-12-01T12:00:00Z' },
+])('rejects unbounded or noncanonical ranges before a request %#', async (range) => {
+  const { send, completed } = setup()
+  expect(await completed(range).load()).toEqual({ error: 'unsafe' })
+  expect(send).not.toHaveBeenCalled()
+})
+it('pins the original request interval across pages and rejects duplicate results', async () => {
+  const { send, completed, page } = setup()
+  const chosen = { ...interval }
+  const read = completed(chosen)
+  page({ items: [finished], next_cursor: 'another' })
+  page({ items: [finished] })
+  const result = await read.load()
+  if ('error' in result || !result.next) throw Error()
+  chosen.since = interval.until
+  expect(await result.next()).toEqual({ error: 'changed' })
+  const path = new URL(String(send.mock.calls[4]?.[0]))
+  expect(path.searchParams.get('cursor')).toBe('another')
+  expect(path.searchParams.get('since')).toBe(interval.since)
+  expect(path.searchParams.get('until')).toBe(interval.until)
+})
+it.each([interval.since, '2026-12-29T11:59:59.999999Z'])(
+  'clamps verification to the original period at %s',
+  async (completed_at) => {
+    const { send, completed, page } = setup()
+    const reader = completed(interval)
+    const item = { ...finished, completed_at }
+    page({ items: [item] })
+    const result = await reader.load()
+    if ('error' in result) throw Error()
+    page({ items: [item] })
+    page({ results: [] })
+    expect(await reader.verify(result.items[0]!)).toEqual(result.items[0])
+    const narrowed = new URL(String(send.mock.calls[4]?.[0])).searchParams
+    const start = Date.parse(narrowed.get('since')!)
+    const end = Date.parse(narrowed.get('until')!)
+    expect(start).toBeGreaterThanOrEqual(Date.parse(interval.since))
+    expect(start).toBeLessThanOrEqual(Date.parse(completed_at))
+    expect(end).toBeGreaterThan(Date.parse(completed_at))
+    expect(end).toBeLessThanOrEqual(Date.parse(interval.until))
+    expect(end - start).toBeLessThanOrEqual(2000)
+  },
+)
+
+it('rejects duplicate IDs in the confirmation window, including other tasks', async () => {
+  const { completed, page } = setup()
+  const reader = completed(interval)
+  page({ items: [finished] })
+  const result = await reader.load()
+  if ('error' in result) throw Error()
+  const other = { ...finished, id: 'other' }
+  page({ items: [finished, other, other] })
+  page({ results: [] })
+  expect(await reader.verify(result.items[0]!)).toEqual({ error: 'changed' })
+})
+
+it.each([
+  [{ id: 'other' }, false],
+  [{ ...finished, id: 'other', project_id: 'elsewhere' }, false],
+  [{ ...finished, id: 'other', completed_at: interval.until }, false],
+  [{ ...finished, id: 'other', due: { is_recurring: true } }, true],
+  [{ ...finished, id: 'other', responsible_uid: 'someone' }, true],
+] as const)('checks unrelated completion rows for structural validity %#', async (other, valid) => {
+  const { completed, page } = setup()
+  const reader = completed(interval)
+  page({ items: [finished] })
+  const result = await reader.load()
+  if ('error' in result) throw Error()
+  page({ items: [finished, other] })
+  page({ results: [] })
+  expect(await reader.verify(result.items[0]!)).toEqual(valid ? result.items[0] : { error: 'changed' })
+})

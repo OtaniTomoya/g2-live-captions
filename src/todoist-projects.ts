@@ -5,7 +5,14 @@ import { abortable } from './llm/client'
 import { TODOIST_API } from './providers'
 import { limitedBody } from './search'
 import type { Selection } from './task-links'
-import { todoistId as id, todoistObservation, unsafeTodoist } from './todoist-observation'
+import {
+  type Interval,
+  todoistId as id,
+  todoistObservation,
+  unsafeTodoist,
+  validCompletionRow,
+  validInterval,
+} from './todoist-observation'
 
 const endpoint = TODOIST_API + '/api/v1/projects'
 
@@ -213,16 +220,27 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
     const item = eligible(await read(new URL(endpoint + '/' + list)))
     if (!item || item.id !== list) throw 'changed'
   }
-  async function fetchPage(cursor?: string, remote?: string) {
+  async function fetchPage(cursor?: string, remote?: string, range?: Interval) {
+    if (range && !validInterval(range)) throw 'unsafe'
     if (remote !== undefined && (!id.safeParse(remote).success || unsafe(remote))) throw 'unsafe'
     await personal()
-    const url = new URL(TODOIST_API + '/api/v1/tasks')
+    const url = new URL(TODOIST_API + '/api/v1/tasks' + (range ? '/completed/by_completion_date' : ''))
+    if (range) {
+      url.searchParams.set('since', range.since)
+      url.searchParams.set('until', range.until)
+    }
     url.searchParams.set('project_id', list)
     url.searchParams.set('limit', '100')
     if (remote !== undefined) url.searchParams.set('ids', remote)
     if (cursor) url.searchParams.set('cursor', cursor)
     const data = await read(url)
     await personal()
+    if (range) {
+      const { items, next_cursor } = z
+        .object({ items: response.shape.results, next_cursor: response.shape.next_cursor })
+        .parse(data)
+      return { results: items, next_cursor }
+    }
     return data
   }
   const load = pages(fetchPage, (row) => todoistObservation(row, list, settings))
@@ -238,6 +256,57 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
       return fail(error)
     }
   }
+  function completed(interval: Interval) {
+    const range = Object.freeze({ ...interval })
+    const load = pages(
+      (cursor) => fetchPage(cursor, undefined, range),
+      (row) => todoistObservation(row, list, settings, range),
+    )
+    async function verify(review: Review): Promise<Item | Failure> {
+      try {
+        const before = structuredClone(review)
+        if (!before.completedAt || before.value === 'deleted' || !before.value.done || !validInterval(range))
+          throw 'changed'
+        const time = Date.parse(before.completedAt)
+        if (!Number.isFinite(time) || time < Date.parse(range.since) || time >= Date.parse(range.until)) throw 'changed'
+        const narrow = {
+          since: new Date(Math.max(Date.parse(range.since), time - 1000)).toISOString(),
+          until: new Date(Math.min(Date.parse(range.until), time + 1000)).toISOString(),
+        }
+        const data = response.parse(await fetchPage(undefined, undefined, narrow))
+        const matches = data.results.filter((row) => row.id === before.remote)
+        if (
+          data.next_cursor ||
+          matches.length !== 1 ||
+          !data.results.every((row) => validCompletionRow(row, list, narrow)) ||
+          new Set(data.results.map((row) => row.id)).size !== data.results.length
+        )
+          throw 'changed'
+        const item = await todoistObservation(matches[0], list, settings, narrow)
+        if (!item || item.completedAt !== before.completedAt || !sameReview(before, item)) throw 'changed'
+        const pending = response.parse(await fetchPage(undefined, before.remote))
+        if (pending.next_cursor || pending.results.length) throw 'changed'
+        if (!active() || !(await verified()) || !active()) throw 'cancelled'
+        return item
+      } catch (error) {
+        return fail(error)
+      }
+    }
+    return { service: 'todoist' as const, account, list, generation, load, verify, range }
+  }
+  type Review = Pick<Item, 'remote' | 'version' | 'scheduled' | 'completedAt'> & {
+    value: import('./task-sync').SharedTask | 'deleted'
+  }
+  function sameReview(before: Review, latest: Item) {
+    return (
+      before.value !== 'deleted' &&
+      before.version === latest.version &&
+      before.scheduled === latest.scheduled &&
+      before.value.title === latest.value.title &&
+      before.value.done === latest.value.done &&
+      before.value.due === latest.value.due
+    )
+  }
   async function verify(
     review: Pick<Item, 'version' | 'remote' | 'scheduled'> & { value: import('./task-sync').SharedTask | 'deleted' },
   ): Promise<Item | Failure> {
@@ -245,16 +314,8 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
     const latest = await confirm(before.remote)
     if ('error' in latest) return latest
     if (!active()) return { error: 'cancelled' }
-    if (
-      before.value === 'deleted' ||
-      before.version !== latest.version ||
-      before.scheduled !== latest.scheduled ||
-      before.value.title !== latest.value.title ||
-      before.value.done !== latest.value.done ||
-      before.value.due !== latest.value.due
-    )
-      return { error: 'changed' }
+    if (!sameReview(before, latest)) return { error: 'changed' }
     return latest
   }
-  return { service: 'todoist' as const, account, list, generation, load, confirm, verify }
+  return { service: 'todoist' as const, account, list, generation, load, confirm, verify, completed }
 }

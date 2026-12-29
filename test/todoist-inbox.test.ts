@@ -309,3 +309,159 @@ it.each([true, false])('counts both visible and excluded rows even at zero, mixe
     ),
   )
 })
+
+it('imports a completed item and reopens its linked local copy from the active list', async () => {
+  const { db, send, respond } = await preview()
+  await click(byText('一覧に戻る', 'ion-button'))
+  const finished = { ...task, checked: true, completed_at: new Date(Date.now() - 60000).toISOString() }
+  const completed = () =>
+    send
+      .mockResolvedValueOnce(Response.json(project))
+      .mockResolvedValueOnce(Response.json({ items: [finished] }))
+      .mockResolvedValueOnce(Response.json(project))
+  completed()
+  await click(byId('tasks-completed'))
+  await ready('task-incoming-0')
+  await click(byId('task-incoming-0'))
+  await ready('tasks-apply')
+  completed()
+  send
+    .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json({ results: [] }))
+    .mockResolvedValueOnce(Response.json(project))
+  await click(byId('tasks-apply'))
+  await vi.waitFor(() => expect(top().textContent).toContain('端末に反映しました'))
+  const [row] = await db.tasks.toArray()
+  expect(row?.status).toBe('done')
+  await click(byId('tasks-active'))
+  respond(task)
+  await click(byId('tasks-load'))
+  await ready('task-incoming-0')
+  await click(byId('task-incoming-0'))
+  await ready('tasks-apply')
+  respond(task)
+  await click(byId('tasks-apply'))
+  await vi.waitFor(() => expect(top().textContent).toContain('端末に反映しました'))
+  expect(await db.tasks.toArray()).toMatchObject([{ id: row!.id, status: 'open' }])
+})
+
+it('keeps previous completion windows contiguous and paging bound to the current window', async () => {
+  const { send } = await preview()
+  await click(byText('一覧に戻る', 'ion-button'))
+  async function results(button: HTMLElement, next_cursor?: string) {
+    send
+      .mockResolvedValueOnce(Response.json(project))
+      .mockResolvedValueOnce(Response.json({ items: [], next_cursor }))
+      .mockResolvedValueOnce(Response.json(project))
+    await click(button)
+    await ready('tasks-load')
+    return new URL(String(send.mock.calls.at(-2)?.[0])).searchParams
+  }
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-10T12:34:56.789Z'))
+  const first = await results(byId('tasks-completed'))
+  const range = byId('completion-range')
+  const bounds = Array.from(range.querySelectorAll('time'))
+  expect(bounds.map((el) => el.dateTime)).toEqual([first.get('since'), first.get('until')])
+  expect(range.textContent).toContain('端末の時刻')
+  for (const el of bounds) {
+    expect(el.textContent).toContain(
+      new Date(el.dateTime).toLocaleDateString('ja-JP', { year: 'numeric', month: 'long', day: 'numeric' }),
+    )
+    const offset = new Intl.DateTimeFormat('ja-JP', { timeZoneName: 'shortOffset' })
+      .formatToParts(new Date(el.dateTime))
+      .find((part) => part.type === 'timeZoneName')!
+    expect(el.textContent).toContain(offset.value)
+    expect(el.textContent).not.toContain(el.dateTime)
+  }
+  const earlier = await results(byId('tasks-earlier'), 'two')
+  expect(earlier.get('until')).toBe(first.get('since'))
+  expect(Date.parse(earlier.get('until')!) - Date.parse(earlier.get('since')!)).toBe(28 * 86400000)
+  const page2 = await results(byText('次のページ', 'ion-button'))
+  expect(page2.get('since')).toBe(earlier.get('since'))
+  expect(page2.get('until')).toBe(earlier.get('until'))
+  expect(page2.get('cursor')).toBe('two')
+  const latest = await results(byId('tasks-completed'))
+  clock.mockRestore()
+  expect(Date.parse(latest.get('until')!)).toBeGreaterThanOrEqual(Date.parse(first.get('until')!))
+  expect(latest.has('cursor')).toBe(false)
+})
+
+it.each(['disconnect', 'access', 'incomplete', 'missing', 'shared', 'reopened'])(
+  'keeps both local tables empty on a failed active check after completion approval, %s',
+  async (reason) => {
+    const { db, send } = await preview()
+    await click(byText('一覧に戻る', 'ion-button'))
+    const finished = { ...task, checked: true, completed_at: new Date(Date.now() - 60000).toISOString() }
+    const completed = () =>
+      send
+        .mockResolvedValueOnce(Response.json(project))
+        .mockResolvedValueOnce(Response.json({ items: [finished] }))
+        .mockResolvedValueOnce(Response.json(project))
+    completed()
+    await click(byId('tasks-completed'))
+    await ready('task-incoming-0')
+    await click(byId('task-incoming-0'))
+    await ready('tasks-apply')
+    completed()
+    send.mockResolvedValueOnce(Response.json(project))
+    let release!: (response: Response) => void
+    const result = new Promise<Response>((resolve) => {
+      release = resolve
+    })
+    send.mockReturnValueOnce(result)
+    send.mockResolvedValueOnce(Response.json({ ...project, is_shared: reason === 'shared' }))
+    await click(byId('tasks-apply'))
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(11))
+    const [url, options] = send.mock.calls[10]!
+    expect(String(url)).toContain('tasks?project_id=work&limit=100&ids=one')
+    if (reason === 'disconnect') {
+      await db.todoistEpoch.put({ id: 'current', revision: null })
+      await vi.waitFor(() => expect(options?.signal?.aborted).toBe(true))
+    }
+    release(
+      reason === 'access'
+        ? new Response('非公開の応答', { status: 403 })
+        : Response.json(
+            reason === 'missing'
+              ? {}
+              : { results: reason === 'reopened' ? [task] : [], next_cursor: reason === 'incomplete' ? 'more' : null },
+          ),
+    )
+    if (reason !== 'disconnect') await vi.waitFor(() => expect(top().textContent).toContain('反映できません'))
+    await settle()
+    expect(top().textContent).not.toContain(task.content)
+    expect(top().textContent).not.toContain('非公開の応答')
+    expect(await db.tasks.count()).toBe(0)
+    expect(await db.taskLinks.count()).toBe(0)
+  },
+)
+
+it('identifies the selected completion and keeps both boundaries through approval', async () => {
+  const { send, overlays } = await preview()
+  await click(byText('一覧に戻る', 'ion-button'))
+  const items = ['one', 'two'].map((id, index) => ({
+    ...task,
+    id,
+    checked: true,
+    completed_at: new Date(Date.now() - 60000 - index * 5000).toISOString(),
+  }))
+  send
+    .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json({ items }))
+    .mockResolvedValueOnce(Response.json(project))
+  await click(byId('tasks-completed'))
+  await ready('task-incoming-1')
+  const bounds = Array.from(byId('completion-range').querySelectorAll('time'), (el) => el.textContent!)
+  const selected = byId('task-incoming-1').querySelector('time')!
+  expect(selected.dateTime).toBe(items[1]!.completed_at)
+  const label = selected.textContent!
+  expect(label).not.toBe(byId('task-incoming-0').querySelector('time')!.textContent)
+  await click(byId('task-incoming-1'))
+  await ready('tasks-apply')
+  for (const text of [...bounds, label]) expect(top().textContent).toContain(text)
+  const confirm = vi.spyOn(overlays, 'confirm')
+  overlays.confirmAnswers.push(false)
+  await click(byId('tasks-apply'))
+  await vi.waitFor(() => expect(confirm).toHaveBeenCalled())
+  for (const text of [...bounds, label]) expect(confirm.mock.calls[0]![0].message).toContain(text)
+})
