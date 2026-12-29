@@ -160,6 +160,7 @@ function sameCaldav(a: Settings['caldav'], b: Settings['caldav']) {
 }
 function samePersonal(a: Settings, b: Settings) {
   return (
+    JSON.stringify(a.chesly) === JSON.stringify(b.chesly) &&
     JSON.stringify(a.home) === JSON.stringify(b.home) &&
     sameCaldav(a.caldav, b.caldav) &&
     sameTodoist(a.todoist, b.todoist)
@@ -488,7 +489,11 @@ export class AppStore {
             throw error
           }
         } else
-          await this.persistSettings(next, tasksChanged || changed, next.home !== baseline.home ? active : undefined)
+          await this.persistSettings(
+            next,
+            tasksChanged || changed,
+            next.chesly !== baseline.chesly || next.home !== baseline.home ? active : undefined,
+          )
         if (tasksChanged && next.googleTasks) {
           const persisted = await loadSettings(this.kv, { verifyOnly: true })
           const saved = persisted.googleTasks

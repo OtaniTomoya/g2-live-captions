@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { containsStoredKey, hasDedicatedKey, type Settings, tessieKeyConflict } from './config'
+import { containsStoredKey, hasDedicatedKey, type Settings, transientKeyConflict } from './config'
 import { abortable } from './llm/client'
 import { TESSIE_API } from './providers'
 import { limitedBody } from './search'
@@ -32,7 +32,7 @@ export async function readVehicle({ vin, token, settings, current, verify, signa
     if (
       !vehicleId.safeParse(vin).success ||
       !accessToken.safeParse(token).success ||
-      tessieKeyConflict(token, settings)
+      transientKeyConflict(token, settings)
     )
       return { error: 'unsafe' }
     const url = TESSIE_API + '/' + vin + '/state'

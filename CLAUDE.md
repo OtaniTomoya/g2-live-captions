@@ -300,3 +300,4 @@ module.
 - §277 src/home-actions.ts chooses supported operations and src/home-command.ts binds one confirmed POST to the reviewed state. See test/home-{command,control}.test.ts.
 - §§278–279 src/tessie-state.ts projects the Tessie response. src/tessie.ts reads one VIN for src/ui/tessie.tsx. See test/tessie-*.test.ts.
 - §280 src/tessie-command.ts limits phone-confirmed vehicle operations and verifies the current state before dispatch. See test/tessie-{command,control}.test.ts.
+- §§281–282 src/chesly.ts verifies identity and lists accounts for src/ui/chesly.tsx. See test/chesly-*.test.ts.

@@ -68,6 +68,7 @@ const obsidianRecord = davRecord.extend({ apiKey: obsidianToken })
 import { githubRecord } from './github-connection'
 export const hasDedicatedKey = (value: string) =>
   includesHomeToken(value) ||
+  /ck_live_[A-Za-z0-9_-]{12,}/i.test(value) ||
   /ZzI6ZzJ(?:kYXZf|jYWxf)[A-Za-z0-9+/]{58}={0,2}|github_pat_[A-Za-z0-9_]{32,}|hsk_[A-Za-z0-9._~+/-]{12,}|g2(?:(?:obs|dav|cal|rm|qa|sc|sl|br|pw|pr|ac|ar|bc|bk)_[A-Za-z0-9_-]{43}|qg_[a-f0-9]{32})/i.test(
     value,
   )
@@ -387,6 +388,22 @@ export const todoistToken = z
   .string()
   .regex(/^[A-Za-z0-9]{32,128}$/)
   .refine((s) => !SECRET_FORMATS.some((pattern) => s.search(pattern) >= 0))
+export const cheslyToken = z
+  .string()
+  .regex(/^ck_live_[A-Za-z0-9_-]{16,512}$/)
+  .refine((value) => !SECRET_FORMATS.some((re) => value.slice(8).search(re) >= 0))
+export const cheslyOwner = z.strictObject({
+  user: z
+    .string()
+    .max(160)
+    .regex(/^usr_[a-zA-Z0-9_-]+$/),
+  key: z
+    .string()
+    .max(160)
+    .regex(/^[a-zA-Z0-9_-]+$/),
+  scope: z.enum(['full', 'read']),
+})
+const cheslyRecord = z.strictObject({ apiKey: cheslyToken, owner: cheslyOwner, revision: z.uuidv4() })
 const homeLabel = z
   .string()
   .min(1)
@@ -479,6 +496,7 @@ export const DEFAULT_SETTINGS = {
   mail: null,
   calendar: null,
   todoist: null,
+  chesly: null,
   home: null,
   caldav: null,
   googleTasks: null,
@@ -548,6 +566,7 @@ export const SettingsSchema = z.object({
   audience: audienceRecord.nullable().catch(null),
   mail: mailRecord.nullable().catch(null),
   calendar: calendarRecord.catch(null),
+  chesly: cheslyRecord.nullable().catch(null),
   home: homeRecord.nullable().catch(null),
   caldav: caldavRecord.nullable().catch(null),
   todoist: todoistRecord.nullable().catch(null),
@@ -883,6 +902,7 @@ export function resetDocument(id: string): string {
 
 export function containsIntegrationKey(value: string, settings: Settings) {
   return (
+    (!!settings.chesly && value.includes(settings.chesly.apiKey)) ||
     (!!settings.home && value.includes(settings.home.apiKey)) ||
     (!!settings.caldav && caldavForms(settings.caldav.apiKey).some((form) => value.includes(form))) ||
     (!!settings.todoist && value.includes(settings.todoist.apiKey)) ||
@@ -916,6 +936,16 @@ export function caldavKeyConflict(password: string, settings: Settings) {
 }
 export function homeKeyConflict(token: string, settings: Settings) {
   return matchesStoredKey({ ...settings, home: null }, (key) => !!key && (key.includes(token) || token.includes(key)))
+}
+function unsafeChesly(s: Settings) {
+  const c = s.chesly
+  return (
+    !!c &&
+    (transientKeyConflict(c.apiKey, { ...s, chesly: null }) ||
+      [c.owner.user, c.owner.key].some(
+        (v) => containsStoredKey(v, s) || SECRET_FORMATS.some((re) => v.search(re) >= 0),
+      ))
+  )
 }
 function unsafeHome(s: Settings) {
   const record = s.home
@@ -972,6 +1002,7 @@ function decodeSettings(raw: string): Settings {
   const parsed = SettingsSchema.safeParse(json)
   if (
     !parsed.success ||
+    unsafeChesly(parsed.data) ||
     unsafeHome(parsed.data) ||
     (parsed.data.caldav && caldavKeyConflict(parsed.data.caldav.apiKey, parsed.data)) ||
     conflictingBookmarkKey(parsed.data) ||
@@ -1016,6 +1047,8 @@ export async function saveSettings(store: KeyValueStore, s: Settings, active?: (
     throw Error('Obsidianの接続設定と専用トークンを確認してください。')
   if (!davRecord.nullable().safeParse(s.webdav).success || conflictingDavKey(s))
     throw Error('WebDAVの接続設定と専用パスワードを確認してください。')
+  if (!cheslyRecord.nullable().safeParse(s.chesly).success || unsafeChesly(s))
+    throw Error('Chesly の接続設定を確認してください。')
   if (!homeRecord.nullable().safeParse(s.home).success || unsafeHome(s))
     throw Error('Home Assistant の接続設定と機器を確認してください。')
   if (!caldavRecord.nullable().safeParse(s.caldav).success || (s.caldav && caldavKeyConflict(s.caldav.apiKey, s)))
@@ -1090,6 +1123,7 @@ export function withoutKeys(s: Settings): Settings {
     mail: null,
     calendar: null,
     todoist: null,
+    chesly: null,
     home: null,
     caldav: null,
     googleTasks: null,
@@ -1136,6 +1170,7 @@ export function redact(text: string, s: Settings): string {
     keys.add(s.webdav.apiKey)
     keys.add(btoa('g2:' + s.webdav.apiKey))
   }
+  if (s.chesly) keys.add(s.chesly.apiKey)
   if (s.home) keys.add(s.home.apiKey)
   if (s.caldav) for (const key of caldavForms(s.caldav.apiKey)) keys.add(key)
   if (s.todoist) keys.add(s.todoist.apiKey)
@@ -1179,6 +1214,7 @@ function matchesStoredKey(settings: Settings, matches: (key: string) => boolean)
     Object.values(settings.bookmarks).some((record) => !!record && matches(record.apiKey)) ||
     (!!settings.obsidian && matches(settings.obsidian.apiKey)) ||
     (!!settings.webdav && (matches(settings.webdav.apiKey) || matches(btoa('g2:' + settings.webdav.apiKey)))) ||
+    (!!settings.chesly && matches(settings.chesly.apiKey)) ||
     (!!settings.home && matches(settings.home.apiKey)) ||
     (!!settings.caldav && caldavForms(settings.caldav.apiKey).some(matches)) ||
     (!!settings.todoist && matches(settings.todoist.apiKey)) ||
@@ -1198,7 +1234,7 @@ function matchesStoredKey(settings: Settings, matches: (key: string) => boolean)
   )
 }
 
-export function tessieKeyConflict(token: string, settings: Settings) {
+export function transientKeyConflict(token: string, settings: Settings) {
   return matchesStoredKey(settings, (key) => !!key && (key.includes(token) || token.includes(key)))
 }
 export function containsStoredKey(value: string, settings: Settings) {
