@@ -452,3 +452,135 @@ it('retains the exact lookup millisecond when a completed task was later edited'
   expect(todoistTimes('t1_2_' + 'f'.repeat(64))).toBeUndefined()
   expect(todoistTimes((await observe())!.version)).toEqual({ observed: Date.parse(sample.updated_at), completed: null })
 })
+
+it.each([
+  'same',
+  'active',
+  'different',
+  'duplicate',
+  'error',
+  'renamed',
+  'reopened',
+  'old',
+  'wrong',
+  'child',
+  'unknown',
+  'sectionOnly',
+  'parentOnly',
+  'incomplete',
+])('reads only the linked project and reviewed completion instant on %s', async (reason) => {
+  const { page, send, linked } = setup()
+  const completed_at = '2024-02-01T00:00:00.123987Z'
+  const first = {
+    ...sample,
+    checked: true,
+    completed_at,
+    updated_at: '2024-03-01T00:00:00Z',
+    parent_id: null,
+    section_id: null,
+  }
+  const previous = await todoistObservation(first, 'personal', settings, {
+    since: '2024-02-01T00:00:00.000Z',
+    until: '2024-02-02T00:00:00.000Z',
+  })
+  if (!previous) throw Error()
+  send.mockResolvedValueOnce(Response.json(personal))
+  if (reason === 'error')
+    send.mockResolvedValueOnce(Response.json(personal)).mockResolvedValueOnce(new Response(null, { status: 404 }))
+  else
+    page({
+      results: reason === 'active' ? [{ ...sample, parent_id: null, section_id: 'group' }] : [],
+      next_cursor: reason === 'incomplete' ? 'more' : null,
+    })
+  if (reason !== 'active') {
+    const current = {
+      ...first,
+      content: '変更',
+      ...(reason === 'different' && { completed_at: '2024-02-01T00:00:00.124000Z' }),
+      ...(reason === 'child' && { parent_id: 'parent' }),
+      ...(reason === 'wrong' && { project_id: 'wrong' }),
+      ...(reason === 'unknown' && { section_id: undefined }),
+      ...(reason === 'sectionOnly' && { parent_id: undefined, section_id: 'group' }),
+      ...(reason === 'parentOnly' && { parent_id: 'parent', section_id: undefined }),
+    }
+    page({ items: reason === 'duplicate' ? [current, current] : [current] })
+    page({ results: reason === 'reopened' ? [sample] : [] })
+  }
+  send.mockResolvedValueOnce(Response.json({ ...personal, name: reason === 'renamed' ? '改名' : personal.name }))
+  const result = await linked('one', reason === 'old' ? 'a'.repeat(64) : previous.version, true)
+  if (reason === 'active')
+    expect(result).toMatchObject({ item: { value: { done: false } }, hasSection: true, hasParent: false })
+  else if (['same', 'unknown', 'child', 'sectionOnly', 'parentOnly'].includes(reason)) {
+    expect(result).toMatchObject({
+      item: { value: { done: true, title: '変更' } },
+      hasParent: reason === 'sectionOnly' ? null : reason === 'child' || reason === 'parentOnly',
+      hasSection: reason === 'unknown' || reason === 'parentOnly' ? null : reason === 'sectionOnly',
+    })
+    const request = new URL(String(send.mock.calls[5]![0]))
+    expect(request.searchParams.get('since')).toBe('2024-01-31T23:59:59.123Z')
+    expect(request.searchParams.get('project_id')).toBe('personal')
+  } else expect(result).toHaveProperty('error')
+  if (['old', 'incomplete', 'error', 'active'].includes(reason))
+    expect(send.mock.calls.some(([url]) => String(url).includes('/completed/'))).toBe(false)
+  expect(send.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+})
+
+import { compareTodoist } from '../src/todoist-comparison'
+
+it.each(['same', 'incoming', 'outgoing', 'merge', 'conflict', 'pending', 'stale', 'dismissed'])(
+  'compares a bound Todoist item without any writes on %s',
+  async (reason) => {
+    const reader = setup()
+    const { page, selection, send } = reader
+    const baseline = { title: sample.content, due: sample.deadline.date, done: false }
+    const row = {
+      id: 'local',
+      revision: 1,
+      status: 'open' as const,
+      title: sample.content,
+      category: '仕事' as const,
+      urgent: false,
+      due: baseline.due,
+      createdAt: 1,
+    }
+    const link = {
+      local: row.id,
+      revision: 1,
+      baseline,
+      remote: 'one',
+      generation: selection.generation,
+      stamp: crypto.randomUUID(),
+      version: 'a'.repeat(64),
+    }
+    if (reason === 'stale') link.generation = crypto.randomUUID()
+    if (reason === 'pending') Object.assign(link, { write: { id: crypto.randomUUID(), revision: 1, result: baseline } })
+    if (reason === 'dismissed') Object.assign(row, { status: 'dismissed' })
+    if (['outgoing', 'merge', 'conflict'].includes(reason)) {
+      row.title = '端末'
+      row.revision++
+    }
+    reader.send.mockResolvedValueOnce(Response.json(personal))
+    page({
+      results: [
+        {
+          ...sample,
+          ...(reason === 'merge' && { deadline: null }),
+          ...(['incoming', 'conflict'].includes(reason) && { content: 'リモート' }),
+        },
+      ],
+    })
+    send.mockResolvedValueOnce(Response.json(personal))
+    const result = await compareTodoist(reader, link, row, settings)
+    if (reason === 'same') expect(result?.plan.kind).toBe('same')
+    else if (reason === 'incoming') expect(result?.plan.kind).toBe('updateLocal')
+    else if (reason === 'outgoing') expect(result?.plan.kind).toBe('updateRemote')
+    else if (reason === 'merge')
+      expect(result?.plan).toEqual({ kind: 'updateBoth', value: { title: '端末', due: null, done: false } })
+    else if (reason === 'conflict') expect(result?.plan).toEqual({ kind: 'conflict', fields: ['title'] })
+    else {
+      expect(result).toBeUndefined()
+      expect(send).not.toHaveBeenCalled()
+    }
+    expect(send.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+  },
+)

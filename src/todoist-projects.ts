@@ -5,7 +5,7 @@ import { abortable } from './llm/client'
 import { TODOIST_API } from './providers'
 import { limitedBody } from './search'
 import type { Selection } from './task-links'
-import { latestDeletion } from './todoist-history'
+import { latestDeletion, todoistTimes } from './todoist-history'
 import {
   type Interval,
   todoistId as id,
@@ -310,6 +310,56 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
       return fail(error)
     }
   }
+  async function completionAt(remote: string, narrow: Interval, expectedName?: string) {
+    const data = response.parse(await fetchPage(undefined, undefined, narrow, expectedName))
+    const matches = data.results.filter((row) => row.id === remote)
+    if (
+      data.next_cursor ||
+      matches.length !== 1 ||
+      !data.results.every((row) => validCompletionRow(row, list, narrow)) ||
+      new Set(data.results.map((row) => row.id)).size !== data.results.length
+    )
+      throw 'changed'
+    const item = await todoistObservation(matches[0], list, settings, narrow)
+    if (!item) throw 'changed'
+    const pending = response.parse(await fetchPage(undefined, remote, undefined, expectedName))
+    if (pending.next_cursor || pending.results.length) throw 'changed'
+    if (!active() || !(await verified()) || !active()) throw 'cancelled'
+    return { item, raw: matches[0] }
+  }
+  function relation(value: unknown) {
+    return value === null ? false : id.safeParse(value).success ? true : null
+  }
+  async function linked(remote: string, version: string, done: boolean) {
+    try {
+      const title = await personal()
+      const { results, next_cursor } = response.parse(await fetchPage(undefined, remote, undefined, title))
+      if (next_cursor || results.length > 1) throw 'changed'
+      let raw = results[0]
+      let item: Item | undefined
+      if (raw) {
+        if (raw.id !== remote) throw 'changed'
+        item = await todoistObservation(raw, list, settings)
+      } else {
+        const time = todoistTimes(version)?.completed
+        if (!done || !time) throw 'changed'
+        const narrow = { since: new Date(time - 1000).toISOString(), until: new Date(time + 1000).toISOString() }
+        const found = await completionAt(remote, narrow, title)
+        if (!found.item.completedAt || Date.parse(found.item.completedAt) !== time) throw 'changed'
+        item = found.item
+        raw = found.raw
+      }
+      if (!item || !active() || (await personal()) !== title || !active()) throw 'changed'
+      return {
+        title,
+        item,
+        hasParent: relation(raw?.parent_id),
+        hasSection: relation(raw?.section_id),
+      }
+    } catch (error) {
+      return fail(error)
+    }
+  }
   function completed(interval: Interval) {
     const range = Object.freeze({ ...interval })
     const load = pages(
@@ -327,20 +377,8 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
           since: new Date(Math.max(Date.parse(range.since), time - 1000)).toISOString(),
           until: new Date(Math.min(Date.parse(range.until), time + 1000)).toISOString(),
         }
-        const data = response.parse(await fetchPage(undefined, undefined, narrow))
-        const matches = data.results.filter((row) => row.id === before.remote)
-        if (
-          data.next_cursor ||
-          matches.length !== 1 ||
-          !data.results.every((row) => validCompletionRow(row, list, narrow)) ||
-          new Set(data.results.map((row) => row.id)).size !== data.results.length
-        )
-          throw 'changed'
-        const item = await todoistObservation(matches[0], list, settings, narrow)
-        if (!item || item.completedAt !== before.completedAt || !sameReview(before, item)) throw 'changed'
-        const pending = response.parse(await fetchPage(undefined, before.remote))
-        if (pending.next_cursor || pending.results.length) throw 'changed'
-        if (!active() || !(await verified()) || !active()) throw 'cancelled'
+        const { item } = await completionAt(before.remote, narrow)
+        if (item.completedAt !== before.completedAt || !sameReview(before, item)) throw 'changed'
         return item
       } catch (error) {
         return fail(error)
@@ -403,5 +441,6 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
     active,
     candidates,
     deletion,
+    linked,
   }
 }

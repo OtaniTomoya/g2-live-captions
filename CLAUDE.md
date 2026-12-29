@@ -279,4 +279,5 @@ module.
 - §§254–255 src/todoist-projects.ts and src/todoist-observation.ts read active Todoist tasks. Shared approval and UI in src/task-import.ts and src/ui/task-inbox.tsx. See test/todoist-{observation,inbox}.test.ts.
 - §256 src/todoist-projects.ts and src/todoist-observation.ts verify completed items. src/ui/task-inbox.tsx and src/task-import.ts handle completion windows and reopening. See test/todoist-{observation,inbox}.test.ts.
 - §257 src/todoist-create.ts and src/todoist-projects.ts support Todoist creation and recovery with src/ui/task-outbox.tsx. See test/todoist-outbox.test.ts.
-- §258 src/todoist-history.ts, src/todoist-projects.ts, src/task-import.ts and src/ui/todoist-removal.tsx handle deletion evidence and local removal. See test/todoist-{history,removal,removal-ui,observation}.test.ts.
+- §258 src/todoist-history.ts, src/todoist-projects.ts, src/task-import.ts and src/ui/todoist-linked.tsx handle deletion evidence and local removal. See test/todoist-{history,removal,removal-ui,observation}.test.ts.
+- §259 src/todoist-comparison.ts, src/todoist-projects.ts and src/ui/todoist-linked.tsx compare one linked task. See test/todoist-{comparison,observation}.test.ts.
