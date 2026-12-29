@@ -45,6 +45,7 @@ export function GithubReceipt({
 import { containsCredential } from '../config'
 import { submitWebdav } from '../webdav-submit'
 
+type Remote = 'webdav' | 'obsidian'
 const davResults = {
   unchecked: '保存先を確認できませんでした。前の送信記録は変更していません。',
   missingFile: '保存先にファイルが見つかりません。再送はしていません。',
@@ -64,19 +65,34 @@ const davResults = {
   waiting: '前の操作が未確認です。1分以上待って一覧から開き直してください。',
   storage: results.storage,
 }
-export function WebdavReceipt({ row, settings }: { row: VaultNote; settings: Settings }) {
-  if (!row.webdav || row.source) return null
+const obsResults = {
+  ...davResults,
+  verified: 'Obsidianに保存し、内容の一致を確認しました。',
+  access: 'Obsidianの専用トークンと権限を確認してください。',
+}
+export function WebdavReceipt({
+  row,
+  settings,
+  service = 'webdav',
+}: {
+  row: VaultNote
+  settings: Settings
+  service?: Remote
+}) {
+  const receipt = row[service]
+  const label = service === 'webdav' ? 'WebDAV' : 'Obsidian'
+  if (!receipt || row.source) return null
   const name = vaultFilename(row)
   return (
     <Hint>
-      {row.webdav.revision === settings.webdav?.revision ? 'WebDAV　' : '以前のWebDAV接続　'}
-      {davResults[row.webdav.status]}
+      {receipt.revision === settings[service]?.revision ? label + '　' : '以前の' + label + '接続　'}
+      {(service === 'webdav' ? davResults : obsResults)[receipt.status]}
       {!containsStoredKey(name, settings) && <span style={{ display: 'block', overflowWrap: 'anywhere' }}>{name}</span>}
     </Hint>
   )
 }
 export function GithubSend({
-  dav = false,
+  service,
   row,
   settings,
   active,
@@ -87,7 +103,7 @@ export function GithubSend({
   settings: Settings
   active: () => boolean
   signal: AbortSignal
-  dav?: boolean
+  service: Remote | 'github'
   close: () => void
 }) {
   const { store } = useEnv()
@@ -97,13 +113,16 @@ export function GithubSend({
   const [busy, wait] = useState(false)
   const [notice, say] = useState('')
   const running = useRef(false)
-  const saved = dav ? settings.webdav : settings.github
+  const saved = settings[service]
+  const dav = service !== 'github'
+  const obs = service === 'obsidian'
+  const target = dav ? settings[service] : null
   const markdown = vaultMarkdown(initial, settings)
   const current = () => active() && !signal.aborted && !life.signal.aborted
   useLayoutEffect(() => () => life.abort(), [life])
   const changed =
     !saved ||
-    (dav && (!settings.webdav || containsCredential(settings.webdav.origin, settings))) ||
+    (dav && (!target || containsCredential(target.origin, settings))) ||
     !markdown ||
     initial.source ||
     row.id !== initial.id ||
@@ -133,12 +152,16 @@ export function GithubSend({
       signal: AbortSignal.any([signal, life.signal]),
     }
     const message = dav
-      ? davResults[
-          await submitWebdav(store.db, {
-            ...request,
-            readOnly,
-            verify: async () => !!(await store.verifyWebdav(settings)),
-          })
+      ? (obs ? obsResults : davResults)[
+          await submitWebdav(
+            store.db,
+            {
+              ...request,
+              readOnly,
+              verify: async () => !!(await store.verifyWebdav(settings, service)),
+            },
+            service,
+          )
         ]
       : results[await submitGithub(store.db, request)]
     if (current()) {
@@ -150,7 +173,11 @@ export function GithubSend({
     <>
       {dav ? (
         <Hint>
-          <bdi style={{ overflowWrap: 'anywhere' }}>{settings.webdav?.origin}/vault/</bdi>　ユーザー名 g2
+          <bdi style={{ overflowWrap: 'anywhere' }}>
+            {target?.origin}
+            {obs ? '/vault/G2/' : '/vault/'}
+          </bdi>
+          {obs ? '　Obsidian' : '　ユーザー名 g2'}
         </Hint>
       ) : (
         settings.github && <Target settings={settings} value={settings.github.destination} />
@@ -161,7 +188,7 @@ export function GithubSend({
       {!busy &&
         !notice &&
         (dav ? (
-          <WebdavReceipt row={initial} settings={settings} />
+          <WebdavReceipt service={service} row={initial} settings={settings} />
         ) : (
           <GithubReceipt row={initial} settings={settings} preview />
         ))}
@@ -188,9 +215,9 @@ export function GithubSend({
             </ion-checkbox>
           </ion-item>
           <ion-button disabled={!agreed} onClick={() => void send()}>
-            この1件を{dav ? 'WebDAV' : 'GitHub'}に送る
+            この1件を{obs ? 'Obsidian' : dav ? 'WebDAV' : 'GitHub'}に送る
           </ion-button>
-          {dav && initial.webdav?.revision === saved?.revision && (
+          {dav && initial[service]?.revision === saved?.revision && (
             <ion-button disabled={!agreed} fill="outline" onClick={() => void send(true)}>
               送信せずに保存先と照合
             </ion-button>

@@ -251,6 +251,7 @@ module.
 - §215 src/lifecycle/vault-reader.ts browses local notes from standby with reader pagination. See test/vault.test.ts and test/lifecycle-controller.test.ts.
 - §216 src/vault-pin.ts and src/ui/pin-panel.tsx grant automatic cues a revocable excerpt. See vault, cue-engine, lifecycle-controller and ui-session tests.
 - §217 src/vault.ts checks mode consent before local automatic notes. See vault, lifecycle-controller and ui-settings tests.
+- §§229–231 src/webdav.ts, src/webdav-submit.ts, src/ui/webdav-settings.tsx and src/ui/github-send.tsx also handle Obsidian Local REST API with a dedicated origin, token and receipt. See test/obsidian*.
 - §228 src/github-grants.ts and src/ui/github-auto.tsx also handle independent WebDAV permissions. Dexie v32 davEpoch and davGrants stay local. See test/webdav-auto.test.tsx and test/lifecycle-controller.test.ts.
 - §227 src/vault-reservation.ts shares independent GitHub and WebDAV attempts. src/webdav-submit.ts checks the connection and the local reservation. src/ui/github-send.tsx also handles WebDAV previews and verification. See test/webdav-submit.test.ts and test/webdav-send.test.tsx.
 - §226 src/ui/webdav-settings.tsx handles connection checks and local removal. Test in test/webdav-settings.test.tsx.

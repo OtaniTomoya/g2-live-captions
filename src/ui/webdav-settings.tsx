@@ -1,23 +1,39 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { containsCredential, type Settings } from '../config'
-import { webdavOrigin } from '../providers'
-import { webdav } from '../webdav'
+import { obsidianOrigin, webdavOrigin } from '../providers'
+import { obsidian, webdav } from '../webdav'
 import { evChecked, evValue, Hint } from './common'
 import { useEnv } from './env'
 import { GithubAuto } from './github-auto'
 import { useExport } from './use-export'
 
-export function WebdavSettings({ settings }: { settings: Settings }) {
+export function WebdavSettings({
+  settings,
+  service = 'webdav',
+}: {
+  settings: Settings
+  service?: 'obsidian' | 'webdav'
+}) {
   const { controller } = useEnv()
   const [editing, edit] = useState<Settings>()
   const [last, remember] = useState<string>()
-  const record = settings.webdav
-  const origin = webdavOrigin()
-  if (controller.demo || (!record && (!origin || settings.privateMode || containsCredential(origin, settings))))
-    return null
+  const dav = service === 'webdav'
+  const label = dav ? 'WebDAV' : 'Obsidian専用'
+  const record = settings[service]
+  const origin = dav ? webdavOrigin() : obsidianOrigin()
+  if (controller.demo || (!record && (!origin || settings.privateMode))) return null
+  const masked = origin && containsCredential(origin, settings)
+  const warning = (
+    <Hint>
+      {label}
+      の接続先が秘密情報に似ているため、表示と接続を停止しました。鍵を含まない短いホスト名でビルドし直してください。
+    </Hint>
+  )
+  if (!record && masked) return warning
   return (
     <ion-list inset={true}>
-      <ion-list-header>WebDAVへの接続</ion-list-header>
+      {masked && !settings.privateMode && warning}
+      <ion-list-header>{dav ? 'WebDAVへの接続' : 'Obsidian Local REST API への接続'}</ion-list-header>
       <Hint>
         {record
           ? record.origin === origin
@@ -31,7 +47,11 @@ export function WebdavSettings({ settings }: { settings: Settings }) {
         !containsCredential(origin, settings) &&
         (!record || origin === record.origin) && (
           <Hint>
-            <bdi style={{ overflowWrap: 'anywhere' }}>{origin}/vault/</bdi>　ユーザー名 g2
+            <bdi style={{ overflowWrap: 'anywhere' }}>
+              {origin}
+              {dav ? '/vault/' : '/vault/G2/'}
+            </bdi>
+            {dav && '　ユーザー名 g2'}
           </Hint>
         )}
       {last && !settings.privateMode && (
@@ -41,13 +61,14 @@ export function WebdavSettings({ settings }: { settings: Settings }) {
         </Hint>
       )}
       {editing === settings ? (
-        <Editor remember={remember} settings={settings} close={() => edit(undefined)} />
+        <Editor service={service} remember={remember} settings={settings} close={() => edit(undefined)} />
       ) : (
         <ion-button fill="outline" onClick={() => edit(settings)}>
-          {record ? 'WebDAVの接続を解除する' : 'WebDAVの接続設定'}
+          {label + (record ? 'の接続を解除する' : 'の接続設定')}
         </ion-button>
       )}
-      {editing !== settings &&
+      {dav &&
+        editing !== settings &&
         record &&
         origin === record.origin &&
         !settings.privateMode &&
@@ -57,14 +78,19 @@ export function WebdavSettings({ settings }: { settings: Settings }) {
 }
 
 function Editor({
+  service,
   settings,
   close,
   remember,
 }: {
+  service: 'webdav' | 'obsidian'
   settings: Settings
   close: () => void
   remember: (id: string | undefined) => void
 }) {
+  const dav = service === 'webdav'
+  const keyLabel = dav ? '専用パスワード' : '専用トークン'
+  const allowedOrigin = dav ? webdavOrigin : obsidianOrigin
   const { store } = useEnv()
   const { anchor, signal, active, lock } = useExport(settings, close, () => {})
   const draft = useRef('')
@@ -74,8 +100,8 @@ function Editor({
   const [id, renew] = useState(() => crypto.randomUUID())
   const [checked, check] = useState(false)
   const [message, report] = useState('')
-  const origin = webdavOrigin()
-  const remove = !!settings.webdav
+  const origin = dav ? webdavOrigin() : obsidianOrigin()
+  const remove = !!settings[service]
   useLayoutEffect(
     () => () => {
       draft.current = ''
@@ -90,10 +116,11 @@ function Editor({
     const password = draft.current
     try {
       if (!remove) {
-        if (!origin || origin !== webdavOrigin() || containsCredential(origin, settings)) return
+        if (!origin || origin !== allowedOrigin() || containsCredential(origin, settings)) return
         remember(id)
-        const result = await webdav({
+        const result = await (dav ? webdav : obsidian)({
           kind: 'probe',
+          current: () => store.vaultSettingsCurrent(settings),
           id,
           approved: checked,
           origin,
@@ -107,8 +134,8 @@ function Editor({
           const reason = {
             missingFile: 'ファイルがありません。',
             different: '内容が異なります。',
-            unsafe: '専用パスワードと上書き防止の設定を確認してください。',
-            access: 'ユーザー名、専用パスワードと権限を確認してください。',
+            unsafe: keyLabel + 'と上書き防止の設定を確認してください。',
+            access: (dav ? 'ユーザー名、' : '') + keyLabel + 'と権限を確認してください。',
             missing: '保存先フォルダを先に作成してください。',
             full: '保存先の空き容量を確認してください。',
             conflict: '同名のファイルがあります。',
@@ -125,11 +152,11 @@ function Editor({
         }
       }
       commit(true)
-      await store.update((current) => {
-        if (!active() || current !== settings || (!remove && (!origin || origin !== webdavOrigin()))) throw Error()
+      await store.updateVaultConnection(settings, active, (current) => {
+        if (!active() || current !== settings || (!remove && (!origin || origin !== allowedOrigin()))) throw Error()
         return {
           ...current,
-          webdav: remove || !origin ? null : { origin, apiKey: password, revision: crypto.randomUUID() },
+          [service]: remove || !origin ? null : { origin, apiKey: password, revision: crypto.randomUUID() },
         }
       })
       lock()
@@ -159,10 +186,16 @@ function Editor({
       )}
       {remove ? (
         <Hint>
-          送信済みのファイルは残り、書き込み開始後は取り消せません。解除後にサーバー側で専用パスワードを無効にしてください。
+          送信済みのファイルは残り、書き込み開始後は取り消せません。解除後に{dav ? 'サーバー側' : 'PCの中継設定'}で
+          {keyLabel}を無効にしてください。
         </Hint>
       ) : (
         <>
+          {!dav && (
+            <Hint>
+              PCでObsidianと専用の中継サーバーを起動してください。中継用の専用トークンを使います。プラグインのAPIキーは入力しないでください。
+            </Hint>
+          )}
           <Hint>
             確認用ファイルに乱数を書き込み、上書きが拒否されることと内容を確認します。終了後に手動で削除してください。
           </Hint>
@@ -172,9 +205,10 @@ function Editor({
           <ion-item>
             <ion-input
               key={id}
-              data-dav="password"
+              data-dav={dav ? 'password' : undefined}
+              data-obs={dav ? undefined : 'password'}
               type="password"
-              label="専用パスワード"
+              label={keyLabel}
               labelPlacement="stacked"
               autocomplete="off"
               autocapitalize="off"
@@ -189,20 +223,28 @@ function Editor({
           <ion-item>
             <ion-checkbox
               key={id}
-              data-dav="confirm"
+              data-dav={dav ? 'confirm' : undefined}
+              data-obs={dav ? undefined : 'confirm'}
               checked={checked}
               disabled={busy}
               onionChange={(e: Event) => check(evChecked(e))}
             >
               <span style={{ display: 'block', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-                本人専用で共有がなく、上書き防止を設定済みです。専用パスワードを使って確認用ファイルに2回書き込みを試し、読み戻して接続設定を保存します
+                本人専用で共有がなく、上書き防止を設定済みです。{keyLabel}
+                を使って確認用ファイルに2回書き込みを試し、読み戻して接続設定を保存します
               </span>
             </ion-checkbox>
           </ion-item>
         </>
       )}
       <ion-button disabled={busy || (!remove && !checked)} onClick={() => void perform()}>
-        {remove ? 'WebDAVの接続を解除' : '接続を確認して保存'}
+        {dav
+          ? remove
+            ? 'WebDAVの接続を解除'
+            : '接続を確認して保存'
+          : remove
+            ? 'Obsidian専用の接続を解除'
+            : 'Obsidian接続を確認して保存'}
       </ion-button>
       <ion-button disabled={writing} fill="clear" onClick={lock}>
         キャンセル

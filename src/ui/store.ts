@@ -12,6 +12,7 @@ import {
   resetDocument,
   SETTINGS_STORAGE_KEY,
   type Settings,
+  SettingsSchema,
   saveSettings,
   validResetId,
 } from '../config'
@@ -138,17 +139,32 @@ export class AppStore {
       ? s.memoryConsent
       : undefined
   }
-  async verifyWebdav(settings: Settings) {
-    const current = settings.webdav
+  async vaultSettingsCurrent(settings: Settings) {
+    if (this.deletion || settings !== this.data.settings) return false
+    const saved = await loadSettings(this.kv, { verifyOnly: true })
+    return (
+      !this.deletion &&
+      settings === this.data.settings &&
+      JSON.stringify(SettingsSchema.parse(saved)) ===
+        JSON.stringify(SettingsSchema.parse({ ...settings, ...this.startupOverrides }))
+    )
+  }
+  updateVaultConnection(expected: Settings, active: () => boolean, fn: (s: Settings) => Settings) {
+    return this.writeSettings(fn, false, async () => {
+      if (!(await this.vaultSettingsCurrent(expected)) || !active()) throw new ExpiredScreen()
+    })
+  }
+  async verifyWebdav(settings: Settings, service: 'webdav' | 'obsidian' = 'webdav') {
+    const current = settings[service]
     if (!current || settings.privateMode || this.deletion || settings !== this.data.settings) return false
     const saved = await loadSettings(this.kv, { verifyOnly: true })
     return (
       !this.deletion &&
       settings === this.data.settings &&
       !saved.privateMode &&
-      saved.webdav?.revision === current.revision &&
-      saved.webdav.origin === current.origin &&
-      saved.webdav.apiKey === current.apiKey
+      saved[service]?.revision === current.revision &&
+      saved[service].origin === current.origin &&
+      saved[service].apiKey === current.apiKey
     )
   }
   async verifyGithub(settings: Settings) {
@@ -225,12 +241,16 @@ export class AppStore {
     private readonly kv: KeyValueStore,
     readonly db: AppDB,
     initial: AppData,
+    // Compare with persisted values until a successful local write replaces them.
+    // Never use these fields for permission decisions or to construct a write.
+    private startupOverrides: Partial<Pick<Settings, 'memoryConsent' | 'privateMode' | 'debugLog'>>,
   ) {
     this.data = initial
   }
 
   static async open(kv: KeyValueStore, db: AppDB): Promise<AppStore> {
     const saved = await loadSettings(kv)
+    const { memoryConsent, privateMode, debugLog } = saved
     if (
       saved.memoryConsent &&
       (saved.privateMode ||
@@ -245,7 +265,7 @@ export class AppStore {
       listSessions(db),
       db.folders.orderBy('key').toArray(),
     ])
-    return new AppStore(kv, db, { settings, modes, sessions, folders })
+    return new AppStore(kv, db, { settings, modes, sessions, folders }, { memoryConsent, privateMode, debugLog })
   }
 
   get(): AppData {
@@ -276,6 +296,11 @@ export class AppStore {
     return p
   }
 
+  private async persistSettings(settings: Settings) {
+    await saveSettings(this.kv, settings)
+    this.startupOverrides = {}
+  }
+
   /** `fn` runs against the latest committed settings, after every earlier queued write settled. */
   update(fn: (s: Settings) => Settings): Promise<void> {
     return this.writeSettings(fn)
@@ -288,8 +313,9 @@ export class AppStore {
       return { ...s, memoryConsent: newResetId() }
     }, true)
   }
-  private writeSettings(fn: (s: Settings) => Settings, grant = false): Promise<void> {
+  private writeSettings(fn: (s: Settings) => Settings, grant = false, guard?: () => Promise<void>): Promise<void> {
     return this.queueSettings(async () => {
+      if (guard) await guard()
       const proposed = fn(this.data.settings)
       let memoryConsent =
         !proposed.privateMode &&
@@ -334,7 +360,8 @@ export class AppStore {
         const optOut = this.data.settings.privateMode && !next.privateMode
         const id = optOut ? newResetId() : null
         if (id) await this.db.deletion.put({ scope: 'privacy', id })
-        await saveSettings(this.kv, next)
+        if (guard) await guard()
+        await this.persistSettings(next)
         if (grant && memoryConsent) {
           const generation = memoryConsent
           await this.db.transaction('rw', this.db.memoryGrants, this.db.deletion, async () => {
@@ -454,7 +481,7 @@ export class AppStore {
         const settings = { ...this.data.settings, activeModeId: modes[0].id }
         // The deletion is committed even if the separate native settings write fails.
         try {
-          await saveSettings(this.kv, settings)
+          await this.persistSettings(settings)
         } catch {
           return 'selectionFailed'
         }
@@ -567,7 +594,12 @@ export class AppStore {
           record.apiKey === row.apiKey
         )
       },
-      verifyWebdav: (settings: Settings) => active() && this.verifyWebdav(settings),
+      vaultSettingsCurrent: async (settings: Settings) =>
+        active() && (await this.vaultSettingsCurrent(settings)) && active(),
+      updateVaultConnection: (expected: Settings, current: () => boolean, fn: (s: Settings) => Settings) =>
+        edit(() => this.updateVaultConnection(expected, () => active() && current(), fn)),
+      verifyWebdav: (settings: Settings, service?: 'webdav' | 'obsidian') =>
+        active() && this.verifyWebdav(settings, service),
       verifyGithub: (settings: Settings) => active() && this.verifyGithub(settings),
       verifyHindsight: (settings: Settings) => active() && this.verifyHindsight(settings),
       memoryDestination: () => this.memoryDestination(),
@@ -590,7 +622,7 @@ export class AppStore {
               previous.origin !== next.origin
             )
               throw new ExpiredScreen()
-            await saveSettings(this.kv, { ...settings, [service]: next })
+            await this.persistSettings({ ...settings, [service]: next })
             // Settings identity owns drafts and in-flight work. Only the opaque credential changed.
             settings[service] = next
           }),
@@ -669,6 +701,7 @@ export class AppStore {
           throw new Error(DELETE_FAILURE.changed)
         }
         await finishDeletion(this.kv, this.db, id)
+        this.startupOverrides = {}
         this.deletion = null
         this.prepared = false
       }, true)

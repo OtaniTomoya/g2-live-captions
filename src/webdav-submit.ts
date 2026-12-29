@@ -2,7 +2,7 @@ import type { AppDB } from './db'
 import { currentDav, type GithubGrant, stillDav, validDav } from './github-grants'
 import { type VaultNote, type VaultOwner, vaultMarkdown } from './vault'
 import { reservedDelivery } from './vault-reservation'
-import { webdav } from './webdav'
+import { obsidian, webdav } from './webdav'
 
 type Request = VaultOwner & {
   grant?: GithubGrant
@@ -14,10 +14,11 @@ type Request = VaultOwner & {
   signal: AbortSignal
   readOnly: boolean
 }
-export async function submitWebdav(db: AppDB, request: Request) {
+export async function submitWebdav(db: AppDB, request: Request, service: 'webdav' | 'obsidian' = 'webdav') {
+  if (service === 'obsidian' && request.grant) return 'cancelled' as const
   const { note, settings, markdown, revision, verify, signal, readOnly, grant } = request
-  const connection = settings.webdav
-  const active = () => !signal.aborted && request.active() && !settings.privateMode && settings.webdav === connection
+  const connection = settings[service]
+  const active = () => !signal.aborted && request.active() && !settings.privateMode && settings[service] === connection
   if (
     !connection ||
     !active() ||
@@ -31,9 +32,9 @@ export async function submitWebdav(db: AppDB, request: Request) {
     !!saved &&
     !saved.source &&
     saved.sessionId === note.sessionId &&
-    saved.webdav?.attempt === attempt &&
-    saved.webdav.revision === revision &&
-    saved.webdav.status === (readOnly ? note.webdav?.status : 'pending') &&
+    saved[service]?.attempt === attempt &&
+    saved[service].revision === revision &&
+    saved[service].status === (readOnly ? note[service]?.status : 'pending') &&
     vaultMarkdown(saved, settings) === markdown &&
     active()
   const deliver = async (attempt: string) => {
@@ -71,7 +72,7 @@ export async function submitWebdav(db: AppDB, request: Request) {
         },
       )
     }
-    const result = await webdav({
+    const result = await (service === 'webdav' ? webdav : obsidian)({
       automatic: !!grant,
       kind: 'note',
       origin: connection.origin,
@@ -102,7 +103,7 @@ export async function submitWebdav(db: AppDB, request: Request) {
   }
   if (!readOnly)
     return reservedDelivery(db, {
-      service: 'webdav',
+      service,
       settings,
       note,
       markdown,
@@ -111,7 +112,7 @@ export async function submitWebdav(db: AppDB, request: Request) {
       automatic: !!grant,
       deliver,
     })
-  const receipt = note.webdav
+  const receipt = note[service]
   if (!receipt || receipt.revision !== revision) return 'cancelled' as const
   try {
     const result = await deliver(receipt.attempt)
@@ -125,7 +126,7 @@ export async function submitWebdav(db: AppDB, request: Request) {
         receipt.status !== 'matched' &&
         !(receipt.status === 'pending' && Date.now() - receipt.started < 60000)
       )
-        await db.vault.update(note.id, { webdav: { ...receipt, status: 'matched' } })
+        await db.vault.update(note.id, { [service]: { ...receipt, status: 'matched' } })
       return 'matched' as const
     })
   } catch {
