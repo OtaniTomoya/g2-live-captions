@@ -126,7 +126,7 @@ export function Picker({
       !current()
     )
       return
-    if (item && !(await verified())) throw Error()
+    if ((item || todoist) && !(await verified())) throw Error()
     const choice = item ? await item.confirm() : null
     if (!current()) return
     if (choice && 'error' in choice) return failed(choice.error)

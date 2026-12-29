@@ -138,3 +138,29 @@ it('checks the approved selection and connection at commit and leaves Google alo
   expect((await db.taskSelections.get('todoist'))?.pending).toEqual(pending)
   expect(await db.taskSelections.get('google')).toBeUndefined()
 })
+
+import { SETTINGS_STORAGE_KEY } from '../src/config'
+
+it('keeps the selection when native settings change during offline removal confirmation', async () => {
+  const { db, kv, overlays, send } = await open()
+  const initial = {
+    service: 'todoist' as const,
+    account,
+    list: 'old',
+    generation: crypto.randomUUID(),
+    importStamp: crypto.randomUUID(),
+  }
+  await db.taskSelections.put(initial)
+  await ready('lists-clear')
+  vi.spyOn(overlays, 'confirm').mockImplementationOnce(async () => {
+    await kv.set(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({ ...JSON.parse(kv.data[SETTINGS_STORAGE_KEY]!), privateMode: true }),
+    )
+    return true
+  })
+  await click(byId('lists-clear'))
+  await vi.waitFor(() => expect(top().textContent).toMatch(/処理できません|選択を解除しました/))
+  expect(await db.taskSelections.get('todoist')).toEqual(initial)
+  expect(send).not.toHaveBeenCalled()
+})
