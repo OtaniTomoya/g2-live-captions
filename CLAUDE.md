@@ -270,7 +270,7 @@ module.
 - §220 src/folder-grants.ts stores per-mode directory grants (Dexie v30), lifecycle captures them at start and verifies copies after local auto-save. See vault, vault-ui and lifecycle-controller tests.
 - §219 src/ui/folder-panel.tsx and src/vault-directory.ts copy new Markdown files on explicit confirmation. See vault and vault-ui tests.
 - §218 src/ui/markdown-panel.tsx reviews selected Markdown files for transactional local import via src/vault.ts. See vault and vault-ui tests.
-- §§244–245 src/google-task-create.ts and src/ui/google-task-outbox.tsx handle confirmed creation, uncertain outcomes and explicit recovery. See test/google-task-{create,outbox}.test.ts.
+- §§244–245 src/google-task-create.ts and src/ui/task-outbox.tsx handle confirmed creation, uncertain outcomes and explicit recovery. See test/google-task-{create,outbox}.test.ts.
 - §§246–247 src/google-task-conditional.ts, src/google-task-linked.ts and src/ui/google-task-changes.tsx handle reviewed edits, deletion and recovery. See test/google-task-{conditional,linked,changes}.test.ts.
 - §248 src/google-task-lens.ts binds the phone credential to read-only browsing in src/lifecycle/task-columns.ts and hub.ts. See test/google-task-{browse,lens}.test.ts.
 - §§249–251 src/todoist-projects.ts discovers personal projects. src/config.ts isolates the token and src/todoist-account.ts checks the connection generation in Dexie v36. See test/todoist-*.test.ts.
@@ -278,3 +278,4 @@ module.
 - §253 src/ui/task-picker.tsx and src/task-choice.ts are shared by Google Tasks and Todoist. See test/todoist-picker.test.ts.
 - §§254–255 src/todoist-projects.ts and src/todoist-observation.ts read active Todoist tasks. Shared approval and UI in src/task-import.ts and src/ui/task-inbox.tsx. See test/todoist-{observation,inbox}.test.ts.
 - §256 src/todoist-projects.ts and src/todoist-observation.ts verify completed items. src/ui/task-inbox.tsx and src/task-import.ts handle completion windows and reopening. See test/todoist-{observation,inbox}.test.ts.
+- §257 src/todoist-create.ts and src/todoist-projects.ts support Todoist creation and recovery with src/ui/task-outbox.tsx. See test/todoist-outbox.test.ts.
