@@ -99,22 +99,26 @@ function permissions(service: 'github' | 'webdav' | 'obsidian') {
     return grant.grantedAt >= started ? null : grant
   }
   async function stillAuthorized(db: AppDB, grant: GithubGrant, owner: VaultOwner) {
-    if (!owner.active() || grant.target !== (await targetId(owner.settings))) return false
-    return db.transaction('r', db.modes, db[grants], db[epochs], db.deletion, async () => {
-      const current = await db[grants].get(grant.mode)
-      const mode = await db.modes.get(grant.mode)
-      return (
-        !!mode &&
-        (await currentGithub(db, grant)) &&
-        current?.consent === grant.consent &&
-        current.target === grant.target &&
-        validGrant(current, mode, owner.settings) &&
-        validGrant(grant, mode, owner.settings) &&
-        !ambiguousFolderMode(mode, await db.modes.toArray()) &&
-        !(await db.deletion.count()) &&
-        owner.active()
-      )
-    })
+    try {
+      if (!owner.active() || grant.target !== (await targetId(owner.settings))) return false
+      return await db.transaction('r', db.modes, db[grants], db[epochs], db.deletion, async () => {
+        const current = await db[grants].get(grant.mode)
+        const mode = await db.modes.get(grant.mode)
+        return (
+          !!mode &&
+          (await currentGithub(db, grant)) &&
+          current?.consent === grant.consent &&
+          current.target === grant.target &&
+          validGrant(current, mode, owner.settings) &&
+          validGrant(grant, mode, owner.settings) &&
+          !ambiguousFolderMode(mode, await db.modes.toArray()) &&
+          !(await db.deletion.count()) &&
+          owner.active()
+        )
+      })
+    } catch {
+      return false
+    }
   }
 
   return { eligibleGithub, validGrant, currentGithub, authorizeGithub, revokeGithub, captureGithub, stillAuthorized }

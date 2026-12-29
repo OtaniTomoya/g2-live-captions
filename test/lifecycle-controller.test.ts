@@ -15630,6 +15630,7 @@ it.each([
   'dualConflict',
   'clock',
   'readFailed',
+  'endReadFailed',
 ] as const)('§232 Obsidian automatic delivery %s', async (kind) => {
   const origin = 'https://notes.example.org'
   const dav = 'https://dav.example.org'
@@ -15694,6 +15695,7 @@ it.each([
     const id = env.live()!.id
     await say(env, '架空の発話')
     if (kind === 'revoked') await env.db.obsGrants.clear()
+    if (kind === 'endReadFailed') vi.spyOn(env.db.obsGrants, 'get').mockRejectedValueOnce(Error())
     if (kind === 'replace') await env.db.obsEpoch.put({ id: 'current', revision: crypto.randomUUID() })
     if (kind === 'late') await authorizeObsidian(env.db, mode, undefined, owner)
     if (kind === 'gap') {
