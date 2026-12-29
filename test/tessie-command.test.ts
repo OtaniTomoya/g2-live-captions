@@ -171,3 +171,14 @@ it.each(['charging', 'unknown', 'complete', 'stopped'] as const)(
     expect(eligible({ ...s, charging }, now)).not.toContain('remote_start')
   },
 )
+it('does not claim success when persisted settings changed during POST', async () => {
+  const { source, s, request } = setup()
+  const verify = vi
+    .fn(async () => false)
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(true)
+  const send = reviewVehicle({ ...source, verify }, s, 'lock')
+  expect(await send(true, false, '')).toBe('uncertain')
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(verify).toHaveBeenCalledTimes(3)
+})

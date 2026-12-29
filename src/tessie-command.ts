@@ -94,6 +94,7 @@ export function reviewVehicle(source: Source, s: Snapshot, action: Action) {
         return 'uncertain'
       }
       const data: unknown = await abortable(limitedBody(response, deadline, 4096).json(), deadline)
+      if (deadline.aborted || !current() || !(await abortable(source.verify(), deadline))) return 'uncertain'
       return !deadline.aborted && current() && reply.safeParse(data).success ? 'reported' : 'uncertain'
     } catch {
       return sent ? 'uncertain' : 'refused'

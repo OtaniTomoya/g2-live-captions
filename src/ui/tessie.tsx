@@ -87,6 +87,10 @@ function Vehicle({ settings, close }: { settings: Settings; close: () => void })
   }, [signal])
   function choose(action: Action) {
     if (!vehicle || !active() || running.current || review) return
+    if (!eligible(vehicle, Date.now()).includes(action)) {
+      say('記録が古くなりました。状態を更新してください。')
+      return
+    }
     const send = reviewVehicle(
       {
         settings,
