@@ -83,6 +83,7 @@ export function googleTaskLists({ account, token, settings, signal, current }: S
     return {
       title,
       position,
+      matches: (selected?: string) => selected === id,
       async confirm() {
         try {
           const result = list.parse(await get(endpoint + '/' + id))

@@ -10,6 +10,7 @@ import {
 import { driveOrigin, oneDriveOrigin, tasksOrigin } from '../providers'
 import { evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
+import { GoogleTaskPicker } from './google-task-picker'
 
 export function CalendarPage({
   drive = false,
@@ -211,9 +212,12 @@ export function CalendarPage({
             Google Tasks
             のすべてのリストで、タスクの読み取り・作成・編集・削除を許可します。許可する前にブラウザでアカウントを確認してください。
           </Hint>
-          <Hint>連携しただけではタスクを送信しません。リストの選択と同期はまだ利用できません。</Hint>
+          <Hint>連携しただけではタスクを送信しません。リストを選択できます。タスクの同期はまだ利用できません。</Hint>
           {restricted && <Hint>プライベート中は新たに連携できません。</Hint>}
           {calendar && <Hint>認証や保存が中断した場合は、連携を解除してから再度連携してください。</Hint>}
+          {calendar && !blocked && !busy && (
+            <GoogleTaskPicker key={calendar.generation} account={calendar.generation} />
+          )}
         </>
       ) : microsoft ? (
         <>
