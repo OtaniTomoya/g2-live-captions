@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { Settings } from '../config'
 import { readVehicle } from '../tessie'
+import { type Action, actions, eligible, reviewVehicle, sensitive } from '../tessie-command'
 import type { vehicleSnapshot } from '../tessie-state'
 import { evChecked, evValue, Hint, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
@@ -65,6 +66,7 @@ function Vehicle({ settings, close }: { settings: Settings; close: () => void })
   const [busy, wait] = useState(false)
   const [agreed, agree] = useState(false)
   const [vehicle, show] = useState<Snapshot & { received: number }>()
+  const [review, setReview] = useState<{ action: Action; send: ReturnType<typeof reviewVehicle> }>()
   const running = useRef(false)
   const token = useRef('')
   const vin = useRef('')
@@ -83,9 +85,52 @@ function Vehicle({ settings, close }: { settings: Settings; close: () => void })
       clear()
     }
   }, [signal])
+  function choose(action: Action) {
+    if (!vehicle || !active() || running.current || review) return
+    const send = reviewVehicle(
+      {
+        settings,
+        vin: vin.current,
+        token: token.current,
+        signal,
+        current: active,
+        verify: () => store.vaultSettingsCurrent(settings),
+      },
+      vehicle,
+      action,
+    )
+    setReview({ action, send })
+  }
+  async function execute(safe: boolean, risk: boolean, suffix: string) {
+    if (
+      !review ||
+      running.current ||
+      !active() ||
+      !safe ||
+      (sensitive(review.action) && (!risk || suffix.length !== 6))
+    )
+      return
+    running.current = true
+    wait(true)
+    setReview(undefined)
+    show(undefined)
+    const result = await review.send(safe, risk, suffix)
+    if (!active()) return lock()
+    say(
+      result === 'reported'
+        ? 'Tessie が成功を返しました。実際の状態を車両で確認してください。'
+        : result === 'refused'
+          ? '確認できないため送信しませんでした。状態を取得し直してください。'
+          : '結果不明です。再操作の前に必ず車両と Tessie を確認してください。',
+    )
+    clear()
+    agree(false)
+    running.current = false
+    wait(false)
+  }
   async function read() {
     if (!active()) return lock()
-    if (running.current || !agreed) return
+    if (running.current || !agreed || review) return
     running.current = true
     wait(true)
     show(undefined)
@@ -182,14 +227,106 @@ function Vehicle({ settings, close }: { settings: Settings; close: () => void })
             </ion-item>
           </>
         )}
+        {vehicle &&
+          (review ? (
+            <Confirmation
+              suffix4={vin.current.slice(-4)}
+              action={review.action}
+              cancel={() => setReview(undefined)}
+              execute={execute}
+            />
+          ) : (
+            <>
+              <Hint>
+                操作には新しい記録と、駐車中・無人などの条件が必要です。中断後は再操作の前に必ず車両と Tessie
+                を確認してください。
+              </Hint>
+              {eligible(vehicle, Date.now()).map((action) => (
+                <ion-button key={action} expand="block" fill="outline" onClick={() => choose(action)}>
+                  {actions[action]}
+                </ion-button>
+              ))}
+            </>
+          ))}
         {error && <WarnCard>{error}</WarnCard>}
-        <ion-button expand="block" disabled={busy || !agreed} onClick={() => void read()}>
-          {busy ? '取得中' : vehicle ? '状態を更新' : '車両の状態を取得'}
+        <ion-button expand="block" disabled={busy || !agreed || !!review} onClick={() => void read()}>
+          {busy ? '通信中' : vehicle ? '状態を更新' : '車両の状態を取得'}
         </ion-button>
         <ion-button expand="block" fill="clear" onClick={lock}>
           閉じて消去
         </ion-button>
       </ion-list>
     </div>
+  )
+}
+
+function Confirmation({
+  suffix4,
+  action,
+  cancel,
+  execute,
+}: {
+  suffix4: string
+  action: Action
+  cancel: () => void
+  execute: (safe: boolean, risk: boolean, suffix: string) => Promise<void>
+}) {
+  const [safe, setSafe] = useState(false)
+  const [risk, setRisk] = useState(false)
+  const [suffix, setSuffix] = useState('')
+  const required = sensitive(action)
+  useLayoutEffect(() => {
+    const timer = window.setTimeout(cancel, 30000)
+    return () => window.clearTimeout(timer)
+  }, [action])
+  return (
+    <>
+      <WarnCard>
+        車台番号末尾 {suffix4} の車両に「{actions[action]}
+        」を送信します。記録と実際の状態は異なる場合があります。送信後に画面を閉じても取り消せません。前回中断した場合は車両と
+        Tessie で結果を確認してください。30秒以内に確認してください。
+      </WarnCard>
+      <ion-item>
+        <ion-checkbox class="ion-text-wrap" checked={safe} onionChange={(e: Event) => setSafe(evChecked(e))}>
+          安全と重複がないことを確認しました
+        </ion-checkbox>
+      </ion-item>
+      {action === 'remote_start' && (
+        <Hint>許可後2分以内に鍵なしで運転を開始できます。車が自動で動くことはありません。</Hint>
+      )}
+      {required && (
+        <>
+          <ion-item>
+            <ion-checkbox class="ion-text-wrap" checked={risk} onionChange={(e: Event) => setRisk(evChecked(e))}>
+              {action === 'unlock'
+                ? '第三者が乗り込める危険を理解しました'
+                : '第三者も鍵なしで運転できる危険を理解しました'}
+            </ion-checkbox>
+          </ion-item>
+          <ion-item>
+            <ion-input
+              label="車台番号の末尾6文字"
+              labelPlacement="stacked"
+              type="password"
+              autocomplete="off"
+              autocorrect="off"
+              spellcheck={false}
+              maxlength={6}
+              onionInput={(e: Event) => setSuffix(evValue(e))}
+            />
+          </ion-item>
+        </>
+      )}
+      <ion-button
+        expand="block"
+        disabled={!safe || (required && (!risk || suffix.length !== 6))}
+        onClick={() => void execute(safe, risk, suffix)}
+      >
+        確認して送信
+      </ion-button>
+      <ion-button expand="block" fill="clear" onClick={cancel}>
+        キャンセル
+      </ion-button>
+    </>
   )
 }
