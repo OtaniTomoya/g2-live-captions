@@ -1021,7 +1021,8 @@ describe('設定 > モード', () => {
     expect(disabled($('[data-field="noSave"]'))).toBe(false)
     await ion($('[data-field="noSave"]'), 'ionChange', { checked: true })
     await click($('[data-testid="save-mode"]'))
-    expect(h.store.get().modes.find((m) => m.id === 'conversation')?.noSave).toBe(true)
+    await vi.waitFor(() => expect(h.store.get().modes.find((m) => m.id === 'conversation')?.noSave).toBe(true))
+    expect((await h.db.modes.get('conversation'))?.noSave).toBe(true)
   })
 
   it('requires saved reference permission and does not copy it', async () => {
