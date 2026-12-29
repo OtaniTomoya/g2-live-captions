@@ -1,10 +1,7 @@
 import { z } from 'zod'
 import { backupCredential } from './backup-credential'
-import { containsAccess } from './calendar'
-import { containsStoredKey, escapedStoredKey, type Settings, validResetId } from './config'
-import { abortable } from './llm/client'
+import { type Failure, type Source, taskReader } from './google-task-read'
 import { TASKS_API } from './providers'
-import { limitedBody } from './search'
 
 const endpoint = TASKS_API + '/tasks/v1/users/@me/lists'
 const list = z.object({ id: z.string().regex(/^[a-zA-Z0-9_-]{1,512}$/), title: z.string().min(1).max(1024) })
@@ -16,59 +13,9 @@ const page = z.object({
     .regex(/^[!-~]{1,2048}$/)
     .optional(),
 })
-type Source = {
-  account: string
-  token: string
-  settings: Settings
-  signal: AbortSignal
-  current: (account: string) => boolean
-}
-type Failure = 'cancelled' | 'access' | 'rate' | 'unavailable' | 'changed' | 'unsafe'
-
-export function googleTaskLists({ account, token, settings, signal, current }: Source) {
-  const live = () => !signal.aborted && !settings.privateMode && current(account)
-  const unsafe = (value: string) =>
-    containsAccess(value, token) || containsStoredKey(value, settings) || escapedStoredKey(value, settings)
-  async function get(url: string) {
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)])
-    if (!live()) throw 'cancelled'
-    if (!validResetId(account) || !token || unsafe(url)) throw 'unsafe'
-    const response = await abortable(
-      fetch(url, {
-        signal: deadline,
-        credentials: 'omit',
-        redirect: 'error',
-        referrerPolicy: 'no-referrer',
-        cache: 'no-store',
-        headers: { Authorization: 'Bearer ' + token },
-      }),
-      deadline,
-    )
-    if (!live() || response.redirected || response.status !== 200) {
-      void response.body?.cancel().catch(() => {})
-      if (!live()) throw 'cancelled'
-      if (response.status === 401 || response.status === 403) throw 'access'
-      if (response.status === 429) throw 'rate'
-      if (response.status === 404) throw 'changed'
-      throw 'unavailable'
-    }
-    const data = await abortable(limitedBody(response, deadline).json(), deadline)
-    if (!live()) throw 'cancelled'
-    return data
-  }
-  function failure(error: unknown): { error: Failure } {
-    if (!live()) return { error: 'cancelled' }
-    switch (error) {
-      case 'access':
-      case 'rate':
-      case 'changed':
-      case 'unsafe':
-      case 'cancelled':
-        return { error }
-      default:
-        return { error: 'unavailable' }
-    }
-  }
+export function googleTaskLists(source: Source) {
+  const { token, settings, account } = source
+  const { live, get, unsafe, failure } = taskReader(source)
   function candidate({ id, title }: z.infer<typeof list>, position: number) {
     const visible = title.replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
     if (

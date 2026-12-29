@@ -5,6 +5,7 @@ import { type ChoiceReview, commitChoice, reviewChoice } from '../google-task-ch
 import { googleTaskLists } from '../google-task-lists'
 import { Hint } from './common'
 import { useData, useEnv } from './env'
+import { TaskInbox } from './google-task-inbox'
 import { useRecords } from './people'
 import { useExport } from './use-export'
 
@@ -26,6 +27,7 @@ export function GoogleTaskPicker({ account }: { account: string }) {
     true,
   )
   const [open, set] = useState(false)
+  const [inbox, receive] = useState<string>()
   const [message, say] = useState('')
   return (
     <ion-list inset>
@@ -35,7 +37,9 @@ export function GoogleTaskPicker({ account }: { account: string }) {
       {value && (
         <>
           <Hint>{value.list ? '選択済みです。一覧を取得すると現在のリストを確認できます。' : '未選択です。'}</Hint>
-          {open ? (
+          {inbox && value.generation === inbox ? (
+            <TaskInbox generation={inbox} close={() => receive(undefined)} />
+          ) : open ? (
             <Picker
               review={value}
               close={() => set(false)}
@@ -45,16 +49,30 @@ export function GoogleTaskPicker({ account }: { account: string }) {
               }}
             />
           ) : (
-            <ion-button
-              expand="block"
-              data-testid="lists-open"
-              onClick={() => {
-                say('')
-                set(true)
-              }}
-            >
-              リストの設定
-            </ion-button>
+            <>
+              {value.generation && (
+                <ion-button
+                  expand="block"
+                  data-testid="tasks-inbox"
+                  onClick={() => {
+                    say('')
+                    receive(value.generation)
+                  }}
+                >
+                  タスクの取り込み
+                </ion-button>
+              )}
+              <ion-button
+                expand="block"
+                data-testid="lists-open"
+                onClick={() => {
+                  say('')
+                  set(true)
+                }}
+              >
+                リストの設定
+              </ion-button>
+            </>
           )}
         </>
       )}
