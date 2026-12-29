@@ -59,10 +59,10 @@ export function sameChat(input: unknown, inbox: Inbox, selected: Chat) {
     eligible(c) && belongs(c, inbox) && c.id === selected.id && c.type === selected.type && c.name === selected.name
   )
 }
-export function messagePage(input: unknown, selected: Chat, unsafe: Unsafe) {
+export async function messagePage(input: unknown, selected: Chat, unsafe: Unsafe) {
   const page = messages.parse(input)
   const ids = new Set<string>()
-  const rows = page.messages.flatMap((m) => {
+  const pending = page.messages.flatMap((m) => {
     if (m.chat_id !== selected.id || ids.has(m.id)) throw new Error('changed')
     ids.add(m.id)
     if (m.deleted || !m.text.trim()) return []
@@ -73,6 +73,7 @@ export function messagePage(input: unknown, selected: Chat, unsafe: Unsafe) {
     const excerpt = Array.from(text).slice(0, 2000).join('')
     return [
       {
+        digest: () => crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([m.text, m.truncated]))),
         id: m.id,
         sender: m.sender,
         subject,
@@ -83,6 +84,12 @@ export function messagePage(input: unknown, selected: Chat, unsafe: Unsafe) {
       },
     ]
   })
+  const rows = await Promise.all(
+    pending.map(async ({ digest, ...row }) => ({
+      ...row,
+      fingerprint: btoa(String.fromCharCode(...new Uint8Array(await digest()))),
+    })),
+  )
   return { rows, more: !!page.next_cursor, excluded: rows.length !== page.messages.length }
 }
 export function checkedChat(input: unknown, inbox: Inbox, unsafe: Unsafe) {

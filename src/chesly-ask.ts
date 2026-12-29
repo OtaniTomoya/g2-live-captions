@@ -1,9 +1,9 @@
 import { z } from 'zod'
 import type { messagePage } from './chesly-messages'
-import { containsCredential, type Settings } from './config'
-import { scriptContainsSecret } from './secret-formats'
+import { containsStoredKey, type Settings } from './config'
+import { longToken, scriptContainsSecret } from './secret-formats'
 
-export type InboxMessage = ReturnType<typeof messagePage>['rows'][number]
+export type InboxMessage = Awaited<ReturnType<typeof messagePage>>['rows'][number]
 export const inboxExcerpts = z
   .array(
     z.strictObject({
@@ -34,7 +34,7 @@ export function unsafeExcerpt(value: string, settings: Settings) {
     value,
     value.normalize('NFKC'),
     value.replace(/\p{Default_Ignorable_Code_Point}/gu, '').normalize('NFKC'),
-  ].some((s) => containsCredential(s, settings) || scriptContainsSecret(s))
+  ].some((s) => containsStoredKey(s, settings) || s.search(longToken) >= 0 || scriptContainsSecret(s))
 }
 export function unchangedMessages(selected: InboxMessage[], fresh: InboxMessage[]) {
   const ids = new Set(selected.map((row) => row.id))

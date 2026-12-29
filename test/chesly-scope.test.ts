@@ -42,14 +42,14 @@ it.each([
 })
 it.each([{ chat_id: 'chat_2' }, { id: 'msg_1' }, { text: 'secret' }, { email: { subject: 'secret' } }])(
   'rejects unsafe messages %o',
-  (fields) => {
-    expect(() =>
+  async (fields) => {
+    await expect(
       messagePage({ messages: [message, { ...message, id: 'msg_other', ...fields }], next_cursor: null }, chat, unsafe),
-    ).toThrow()
+    ).rejects.toThrow()
   },
 )
-it('excludes deleted messages and media and labels partial responses', () => {
-  const data = messagePage(
+it('excludes deleted messages and media and labels partial responses', async () => {
+  const data = await messagePage(
     {
       messages: [
         { ...message, deleted: true },

@@ -166,7 +166,7 @@ it('distinguishes a sender named 自分 from the owner', async () => {
 
 import { input, ion } from './helpers/ui'
 
-it.each(['send', 'changed', 'cancel', 'hidden', 'revoked', 'pending', 'double', 'late'])(
+it.each(['send', 'changed', 'cancel', 'hidden', 'revoked', 'pending', 'double', 'late', 'disconnect'])(
   'asks only after explicit approval %s',
   async (kind) => {
     const { h, mock } = await open(true)
@@ -204,6 +204,19 @@ it.each(['send', 'changed', 'cancel', 'hidden', 'revoked', 'pending', 'double', 
       return
     }
     const button = byText('この内容でAIに質問', 'ion-button')
+    if (kind === 'disconnect') {
+      const original = mock.getMockImplementation()!
+      ask.mockImplementationOnce(async () => {
+        mock.mockImplementation((url) =>
+          url.endsWith('/accounts') ? Promise.resolve(Response.json({ accounts: [] })) : original(url),
+        )
+        return { turn: { question: 'いつ', answer: { text: '翌日です' } } }
+      })
+      await click(button)
+      await vi.waitFor(() => expect(top().textContent).toContain('回答を表示できません'))
+      expect(top().textContent).not.toContain('翌日です')
+      return
+    }
     if (kind === 'pending') {
       const original = mock.getMockImplementation()!
       let release!: (value: Response) => void

@@ -14,7 +14,7 @@ type Account = Extract<Discovery, { accounts: unknown }>['accounts'][number]
 type View =
   | { accounts: Account[] }
   | { account: Account; page: ReturnType<typeof chatPage> }
-  | { account: Account; chat: Chat; page: ReturnType<typeof messagePage> }
+  | { account: Account; chat: Chat; page: Awaited<ReturnType<typeof messagePage>> }
 const errors = {
   access: 'キーと読み取り権限を確認してください。',
   plan: 'Chesly の契約を確認してください。',

@@ -62,10 +62,12 @@ export function ThreadAsk({ rows, chat, source }: Props) {
     say('')
     const signal = AbortSignal.any([source.signal, life.signal])
     const verify = async () => current() && (await source.verify()) && current()
-    try {
+    const unchanged = async () => {
       const result = await listCheslyMessages({ ...source, current, signal }, chat)
-      if (!current()) return say('設定や画面の状態が変わったため中止しました。')
-      if ('error' in result || !unchangedMessages(review.selected, result.data.rows) || !(await verify())) {
+      return 'data' in result && unchangedMessages(review.selected, result.data.rows) && (await verify())
+    }
+    try {
+      if (!(await unchanged())) {
         say('本文または許可を再確認できません。受信箱を開き直してください。')
         return
       }
@@ -75,6 +77,8 @@ export function ThreadAsk({ rows, chat, source }: Props) {
       )
       if (!(await verify())) return say('許可が変わったため回答を表示できません。')
       if ('message' in response) return say(response.message)
+      if (!(await unchanged()))
+        return say('接続または本文を再確認できず回答を表示できません。AIへの送信は完了しています。')
       const text = response.turn.answer.text
       if (!text.trim() || unsafeExcerpt(text, settings)) return say('回答を表示できませんでした。')
       show(text)
@@ -95,7 +99,7 @@ export function ThreadAsk({ rows, chat, source }: Props) {
         {!ready && <WarnCard>{issue}</WarnCard>}
         <Hint>
           送信先　{review.target}
-          。本文中の個人情報も送信されます。Cheslyで本文を再確認し、以下の抜粋と質問をAIに送ります。
+          。本文中の個人情報も送信されます。Cheslyで本文を再確認し、以下の抜粋と質問をAIに送ります。中断しても送信済みの内容は取り消せません。
         </Hint>
         {review.excerpts.map((m, i) => (
           <ion-item key={review.selected[i]!.id}>

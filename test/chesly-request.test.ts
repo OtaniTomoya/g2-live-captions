@@ -12,7 +12,7 @@ const settings = SettingsSchema.parse({
     revision: crypto.randomUUID(),
   },
 })
-const excerpt = { self: false, edited: false, truncated: true, text: '木曜日' }
+const excerpt = { self: false, edited: false, truncated: true, text: 'Basic plan は木曜日' }
 it.each([
   'valid',
   'agent',

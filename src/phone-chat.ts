@@ -97,7 +97,7 @@ export async function phoneChat(
     const user = JSON.stringify({ previousTurns, question, bookmark, excerpts })
     if (
       [question, user, ...previousTurns.flatMap((t) => [t.question, t.answer, t.code ?? ''])].some((s) =>
-        containsCredential(s, settings),
+        inbox ? unsafeExcerpt(s, settings) : containsCredential(s, settings),
       )
     )
       return { message: 'キーを含む可能性があるため送信できません。' }
@@ -157,7 +157,7 @@ export async function phoneChat(
     if (inbox && (!(await abortable(inbox.verify(), signal)) || unsafeExcerpt(raw, settings))) return { message }
     check()
     const receivedAt = now()
-    if (!raw.trim() || raw.length > 16000 || containsCredential(raw, settings)) return { message }
+    if (!raw.trim() || raw.length > 16000 || (!inbox && containsCredential(raw, settings))) return { message }
     if (photo !== undefined) {
       const compact = raw.replace(/\s/g, '')
       if (/data:image\//i.test(compact) || compact.includes(photo.slice(photo.indexOf(',') + 1).replace(/=+$/, '')))
