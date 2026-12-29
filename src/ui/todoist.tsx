@@ -409,11 +409,15 @@ function Projects({ account }: { account: string }) {
 function CaldavLists({ account }: { account: string }) {
   const { store } = useEnv()
   const { value, notice } = useRecords(
-    async () => ((await caldavAccount.current(store.db, account)) ? reviewChoice(store.db, account, 'caldav') : null),
+    async () =>
+      !(await store.db.deletion.count()) && (await caldavAccount.current(store.db, account))
+        ? reviewChoice(store.db, account, 'caldav')
+        : null,
     undefined,
     true,
   )
   const [open, set] = useState(false)
+  const [inbox, receive] = useState<string>()
 
   const [message, say] = useState('')
   if (!value) return notice
@@ -421,7 +425,9 @@ function CaldavLists({ account }: { account: string }) {
     <ion-list inset>
       <ion-list-header>タスク専用リスト</ion-list-header>
       <Hint>{value.list ? '選択済みです。一覧で確認できます。' : '未選択です。'}</Hint>
-      {open ? (
+      {inbox && inbox === value.generation ? (
+        <TaskInbox key={inbox} generation={inbox} service="caldav" close={() => receive(undefined)} />
+      ) : open ? (
         <Picker
           review={value}
           close={() => set(false)}
@@ -431,16 +437,30 @@ function CaldavLists({ account }: { account: string }) {
           }}
         />
       ) : (
-        <ion-button
-          expand="block"
-          data-testid="lists-open"
-          onClick={() => {
-            say('')
-            set(true)
-          }}
-        >
-          リストの設定
-        </ion-button>
+        <>
+          <ion-button
+            expand="block"
+            data-testid="lists-open"
+            onClick={() => {
+              say('')
+              set(true)
+            }}
+          >
+            リストの設定
+          </ion-button>
+          {value.generation && (
+            <ion-button
+              expand="block"
+              data-testid="tasks-inbox"
+              onClick={() => {
+                say('')
+                receive(value.generation)
+              }}
+            >
+              タスクの取り込み
+            </ion-button>
+          )}
+        </>
       )}
       {message && <Hint>{message}</Hint>}
     </ion-list>
