@@ -18,7 +18,7 @@ function taskAccount(service: 'caldav' | 'todoist') {
         throw new TaskExpired()
       if (next !== null && (previous !== null || !z.uuidv4().safeParse(next).success)) throw new TaskExpired()
       const selection = await db.taskSelections.get(service)
-      if (selection) await selectTaskList(db, service, selection.generation, null, active)
+      if (selection) await selectTaskList(db, service, selection.generation, null, active, 'disconnect')
       await epoch(db).put({ id: 'current', revision: next })
       if (!active()) throw new TaskExpired()
     })

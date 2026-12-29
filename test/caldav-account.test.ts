@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, SettingsSchema } from '../src/config'
 import { AppDB, deleteAllData } from '../src/db'
 import { caldavAccount } from '../src/personal-task-account'
+import { commitChoice, reviewChoice } from '../src/task-choice'
 import { commitIncoming, type Selection, selectTaskList } from '../src/task-links'
 import { TaskExpired } from '../src/tasks'
 
@@ -72,4 +73,11 @@ it('never lets an interrupted activation overwrite another owner', async () => {
   const winner = attempts[0]?.status === 'fulfilled' ? first : second
   expect(await caldavCurrent(db, winner)).toBe(true)
   await expect(replaceCaldav(db, winner, crypto.randomUUID(), active)).rejects.toThrow(TaskExpired)
+})
+it('blocks a reviewed list removal if privacy cleanup starts before commit', async () => {
+  const review = await reviewChoice(db, account, 'caldav')
+  await db.deletion.put({ scope: 'privacy', id: crypto.randomUUID() })
+  await expect(commitChoice(db, review, null, active)).rejects.toThrow(TaskExpired)
+  expect(await db.taskSelections.get('caldav')).toEqual(selected)
+  expect(await caldavCurrent(db, account)).toBe(true)
 })

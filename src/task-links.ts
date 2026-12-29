@@ -56,6 +56,7 @@ export function selectTaskList(
   previous: string | undefined,
   next: z.infer<typeof target> | null,
   active: () => boolean,
+  reason: 'choice' | 'disconnect' = 'choice',
 ) {
   const selected = next === null ? null : target.parse(next)
   serviceSchema.parse(service)
@@ -64,7 +65,9 @@ export function selectTaskList(
     if (
       !active() ||
       old?.generation !== previous ||
-      (service === 'caldav' && selected === null ? await db.deletion.get('all') : await db.deletion.count())
+      (service === 'caldav' && selected === null && reason === 'disconnect'
+        ? await db.deletion.get('all')
+        : await db.deletion.count())
     )
       throw new TaskExpired()
     if (old) await forgetLinks(db, old)
