@@ -3,6 +3,7 @@ import { reviewImport } from '../task-import'
 import type { TaskLink } from '../task-links'
 import { taskObservation, validSharedTask } from '../task-sync'
 import type { TaskRow } from '../tasks'
+import { compareTodoist } from '../todoist-comparison'
 import { todoistItems } from '../todoist-projects'
 import { Hint } from './common'
 import { useData, useEnv } from './env'
@@ -12,7 +13,61 @@ import { useExport } from './use-export'
 
 type Pair = { link: TaskLink; row: TaskRow }
 type Review = { pair: Pair; at: string; title: string; apply: () => Promise<unknown> }
-export function TodoistRemoval({ generation, close }: { generation: string; close: () => void }) {
+type Snapshot = NonNullable<Awaited<ReturnType<typeof compareTodoist>>>
+function Comparison({ snapshot }: { snapshot: Snapshot }) {
+  const { plan, local, item, baseline, title, hasParent, hasSection } = snapshot
+  const label = { title: '件名', due: '期限', done: '完了状態', deletion: '削除' }
+  return (
+    <>
+      <Hint>
+        プロジェクト　<bdi style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{title}</bdi>
+      </Hint>
+      <Hint>前回の照合内容</Hint>
+      <ion-item>
+        <Summary value={baseline} />
+      </ion-item>
+      <Hint>端末の内容</Hint>
+      <ion-item>
+        <Summary value={local} />
+      </ion-item>
+      <Hint>Todoist の内容</Hint>
+      <ion-item>
+        <Summary value={item.value} />
+      </ion-item>
+      <Hint>
+        {item.scheduled ? '予定日あり' : '予定日なし'}　
+        {hasParent === null ? '親タスク不明' : hasParent ? '親タスクあり' : '親タスクなし'}　
+        {hasSection === null ? 'セクション不明' : hasSection ? 'セクションあり' : 'セクションなし'}
+      </Hint>
+      {plan.kind === 'same' && <Hint>内容は一致しています。</Hint>}
+      {plan.kind === 'conflict' && (
+        <Hint>
+          変更が競合しています。両方の内容を確認してください。対象は
+          {plan.fields.map((field) => label[field]).join('、')}です。
+        </Hint>
+      )}
+      {plan.kind === 'updateLocal' && <Hint>「タスクの取り込み」で端末に反映できます。</Hint>}
+      {plan.kind === 'updateRemote' && <Hint>端末側に変更があります。</Hint>}
+      {plan.kind === 'updateBoth' && (
+        <>
+          <Hint>両方の変更をまとめた案</Hint>
+          <ion-item>
+            <Summary value={plan.value} />
+          </ion-item>
+        </>
+      )}
+    </>
+  )
+}
+export function TodoistLinked({
+  generation,
+  close,
+  compare = false,
+}: {
+  generation: string
+  close: () => void
+  compare?: boolean
+}) {
   const { store, overlays } = useEnv()
   const { db } = store
   const { settings } = useData()
@@ -21,7 +76,7 @@ export function TodoistRemoval({ generation, close }: { generation: string; clos
   useLayoutEffect(() => {
     if (settings !== start.current) lock()
   }, [settings])
-  const [preview, show] = useState<Review>()
+  const [preview, show] = useState<Review | { pair: Pair; snapshot: Snapshot }>()
   const [message, say] = useState('')
   const [busy, wait] = useState(false)
   const running = useRef(false)
@@ -50,7 +105,11 @@ export function TodoistRemoval({ generation, close }: { generation: string; clos
     } catch {
       if (active()) {
         show(undefined)
-        say('削除を確認できませんでした。端末のタスクは削除していません。連携と履歴を確認してください。')
+        say(
+          compare
+            ? '比較できませんでした。連携状態とタスクの取り込みを確認してください。'
+            : '削除を確認できませんでした。端末のタスクは削除していません。連携と履歴を確認してください。',
+        )
       }
     } finally {
       running.current = false
@@ -71,7 +130,7 @@ export function TodoistRemoval({ generation, close }: { generation: string; clos
       (await db.tasks.get(row.id))?.revision === row.revision &&
       (await verified())
     if (!(await current())) throw Error()
-    if (!link.version.startsWith('t')) {
+    if (!compare && !link.version.startsWith('t')) {
       say('古い連携のため削除を確認できません。「タスクの取り込み」で先に照合してください。')
       return
     }
@@ -80,6 +139,12 @@ export function TodoistRemoval({ generation, close }: { generation: string; clos
       target,
       selected,
     )
+    if (compare) {
+      const snapshot = await compareTodoist(reader, link, row, settings)
+      if (!snapshot || !(await current())) throw Error()
+      show({ pair, snapshot })
+      return
+    }
     const title = await reader.personal()
     const history = reader.deletion(link.remote, link.version, title)
     const marker = await history.observe()
@@ -123,7 +188,9 @@ export function TodoistRemoval({ generation, close }: { generation: string; clos
   return (
     <div ref={anchor}>
       <Hint>
-        選択したタスクの操作履歴を Todoist から取得し、削除を確認します。履歴が利用できない場合は削除できません。
+        {compare
+          ? '選択したタスクを Todoist と比較します。どちらの内容も変更しません。'
+          : '選択したタスクの操作履歴を Todoist から取得し、削除を確認します。履歴が利用できない場合は削除できません。'}
       </Hint>
       <ion-button fill="clear" onClick={lock}>
         閉じる
@@ -132,33 +199,42 @@ export function TodoistRemoval({ generation, close }: { generation: string; clos
       {busy && <Hint>確認中…</Hint>}
       {message && <Hint>{message}</Hint>}
       {preview && unchanged ? (
-        <>
-          <Hint>
-            プロジェクト　<bdi style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{preview.title}</bdi>
-            <br />
-            削除日時　{new Date(preview.at).toLocaleString('ja-JP')}
-          </Hint>
-          <ion-item>
-            <Summary value={taskObservation(preview.pair.row)} />
-          </ion-item>
-          <Hint>
-            {preview.pair.row.category}　{preview.pair.row.urgent ? '緊急' : '通常'}　
-            {preview.pair.row.minuteId ? '議事録から登録' : '個別に登録'}
-            <br />
-            登録日時　{new Date(preview.pair.row.createdAt).toLocaleString('ja-JP')}
-          </Hint>
-          <ion-button
-            data-testid="remove-local"
-            disabled={busy}
-            color="danger"
-            onClick={() => run(() => remove(preview))}
-          >
-            端末から削除
-          </ion-button>
-          <ion-button fill="clear" disabled={busy} onClick={() => show(undefined)}>
-            一覧に戻る
-          </ion-button>
-        </>
+        'snapshot' in preview ? (
+          <>
+            <Comparison snapshot={preview.snapshot} />
+            <ion-button fill="clear" disabled={busy} onClick={() => show(undefined)}>
+              一覧に戻る
+            </ion-button>
+          </>
+        ) : (
+          <>
+            <Hint>
+              プロジェクト　<bdi style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{preview.title}</bdi>
+              <br />
+              削除日時　{new Date(preview.at).toLocaleString('ja-JP')}
+            </Hint>
+            <ion-item>
+              <Summary value={taskObservation(preview.pair.row)} />
+            </ion-item>
+            <Hint>
+              {preview.pair.row.category}　{preview.pair.row.urgent ? '緊急' : '通常'}　
+              {preview.pair.row.minuteId ? '議事録から登録' : '個別に登録'}
+              <br />
+              登録日時　{new Date(preview.pair.row.createdAt).toLocaleString('ja-JP')}
+            </Hint>
+            <ion-button
+              data-testid="remove-local"
+              disabled={busy}
+              color="danger"
+              onClick={() => run(() => remove(preview))}
+            >
+              端末から削除
+            </ion-button>
+            <ion-button fill="clear" disabled={busy} onClick={() => show(undefined)}>
+              一覧に戻る
+            </ion-button>
+          </>
+        )
       ) : (
         <>
           {preview && !busy && <Hint>内容が変わりました。もう一度確認してください。</Hint>}
@@ -168,7 +244,7 @@ export function TodoistRemoval({ generation, close }: { generation: string; clos
               key={pair.link.stamp}
               button
               disabled={busy || !!pair.link.write}
-              data-testid={'check-removal-' + i}
+              data-testid={(compare ? 'check-linked-' : 'check-removal-') + i}
               onClick={() => run(() => inspect(pair))}
             >
               <Summary value={taskObservation(pair.row)} />

@@ -9,7 +9,7 @@ import { useRecords } from './people'
 import { TaskInbox } from './task-inbox'
 import { TaskOutbox } from './task-outbox'
 import { Picker } from './task-picker'
-import { TodoistRemoval } from './todoist-removal'
+import { TodoistLinked } from './todoist-linked'
 import { useExport } from './use-export'
 
 const errors = {
@@ -213,6 +213,7 @@ function Projects({ account }: { account: string }) {
   )
   const [open, set] = useState(false)
   const [outbox, send] = useState<string>()
+  const [compare, selectComparison] = useState<string>()
   const [removal, remove] = useState<string>()
   const [inbox, receive] = useState<string>()
   const [message, say] = useState('')
@@ -221,8 +222,10 @@ function Projects({ account }: { account: string }) {
     <ion-list inset>
       <ion-list-header>個人用プロジェクト</ion-list-header>
       <Hint>{value.list ? '選択済みです。一覧で選択中のプロジェクトを確認できます。' : '未選択です。'}</Hint>
-      {removal && removal === value.generation ? (
-        <TodoistRemoval generation={removal} close={() => remove(undefined)} />
+      {compare && compare === value.generation ? (
+        <TodoistLinked compare generation={compare} close={() => selectComparison(undefined)} />
+      ) : removal && removal === value.generation ? (
+        <TodoistLinked generation={removal} close={() => remove(undefined)} />
       ) : outbox && outbox === value.generation ? (
         <TaskOutbox service="todoist" generation={outbox} pending={value.pending} close={() => send(undefined)} />
       ) : inbox && inbox === value.generation ? (
@@ -238,6 +241,18 @@ function Projects({ account }: { account: string }) {
         />
       ) : (
         <>
+          {value.generation && value.links.length > 0 && (
+            <ion-button
+              expand="block"
+              data-testid="tasks-compare"
+              onClick={() => {
+                say('')
+                selectComparison(value.generation)
+              }}
+            >
+              連携済みのタスクを比較
+            </ion-button>
+          )}
           {value.generation && value.links.length > 0 && (
             <ion-button
               expand="block"
