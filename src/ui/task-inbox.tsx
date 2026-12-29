@@ -11,7 +11,9 @@ import { useExport } from './use-export'
 
 type Reader = ReturnType<typeof googleTaskItems>
 type Page = Exclude<Awaited<ReturnType<Reader['load']>>, { error: string }>
-type Preview = NonNullable<Awaited<ReturnType<typeof reviewImport>>>
+type Preview = NonNullable<Awaited<ReturnType<typeof reviewImport>>> & {
+  completion: { at: string; position: number } | undefined
+}
 type Batch = { selection: Selection; reader: Parameters<typeof reviewImport>[3]; page: Page }
 const labels = {
   pending: '送信結果が未確認です',
@@ -22,7 +24,7 @@ const labels = {
   deleteLocal: '端末から削除',
   same: '一致を記録',
 }
-export function Summary({ value }: { value: Observation }) {
+export function Summary({ value, completion }: { value: Observation; completion?: Preview['completion'] }) {
   if (typeof value === 'string') return <Hint>{value === 'deleted' ? '削除済み' : '確認できません'}</Hint>
   return (
     <ion-label class="ion-text-wrap">
@@ -30,11 +32,12 @@ export function Summary({ value }: { value: Observation }) {
       <p>
         {value.done ? '完了' : '未完了'}　{value.due ? '期限 ' + value.due : '期限なし'}
       </p>
+      {completion && <Completion {...completion} />}
     </ion-label>
   )
 }
-function CompletionRange({ since, until }: { since: string; until: string }) {
-  const format = new Intl.DateTimeFormat('ja-JP', {
+function completionDate(value: string) {
+  return new Intl.DateTimeFormat('ja-JP', {
     year: 'numeric',
     month: 'long',
     day: 'numeric',
@@ -43,15 +46,24 @@ function CompletionRange({ since, until }: { since: string; until: string }) {
     second: '2-digit',
     fractionalSecondDigits: 3,
     timeZoneName: 'shortOffset',
-  })
+  }).format(new Date(value))
+}
+function Completion({ at, position }: { at: string; position: number }) {
+  return (
+    <p>
+      ページ内の{position}件目　完了 <time dateTime={at}>{completionDate(at)}</time>
+    </p>
+  )
+}
+function CompletionRange({ since, until }: { since: string; until: string }) {
   return (
     <Hint>
       <span data-testid="completion-range">
         完了日時（端末の時刻）
         <br />
-        <time dateTime={since}>{format.format(new Date(since))}</time> 以上
+        <time dateTime={since}>{completionDate(since)}</time> 以上
         <br />
-        <time dateTime={until}>{format.format(new Date(until))}</time> 未満
+        <time dateTime={until}>{completionDate(until)}</time> 未満
       </span>
     </Hint>
   )
@@ -161,7 +173,7 @@ export function TaskInbox({
     await selection()
     set({ selection: selected, reader, page: { ...page, items } })
   }
-  async function choose(batch: Batch, item: Item) {
+  async function choose(batch: Batch, item: Item & { completedAt?: string }, position: number) {
     await selection()
     const action = await reviewImport(
       {
@@ -180,14 +192,27 @@ export function TaskInbox({
       say('この項目は取り込めません。端末側の変更や未確認の処理がないか確認してください。')
       return
     }
-    show(action)
+    show({ ...action, completion: item.completedAt ? { at: item.completedAt, position } : undefined })
   }
   async function approve(action: Preview) {
     if (!action.apply) return
     const remove = action.kind === 'deleteLocal'
+    const range = windowEnd === undefined ? undefined : interval(windowEnd)
+    const info =
+      action.completion && range
+        ? completionDate(range.since) +
+          ' 以上、' +
+          completionDate(range.until) +
+          ' 未満。ページ内の' +
+          action.completion.position +
+          '件目、完了 ' +
+          completionDate(action.completion.at) +
+          '。'
+        : ''
     const accepted = await overlays.confirm({
       header: labels[action.kind] + 'しますか？',
       message:
+        info +
         '繰り返しのない単独のタスクであることを確認してください。' +
         (remove
           ? '端末のタスクと対応付けを削除します。編集内容と期限は失われます。議事録の原文は残ります。'
@@ -216,6 +241,7 @@ export function TaskInbox({
       </ion-button>
       {busy && <Hint>処理中…</Hint>}
       {message && <Hint>{message}</Hint>}
+      {todoist && windowEnd !== undefined && <CompletionRange {...interval(windowEnd)} />}
       {preview ? (
         <>
           <ion-list-header>{labels[preview.kind]}</ion-list-header>
@@ -246,6 +272,11 @@ export function TaskInbox({
           <ion-item>
             <Summary value={preview.incoming} />
           </ion-item>
+          {preview.completion && (
+            <Hint>
+              <Completion {...preview.completion} />
+            </Hint>
+          )}
           {preview.scheduled && <Hint>{provider} に予定日があります。</Hint>}
           {preview.apply && (
             <ion-button
@@ -265,7 +296,7 @@ export function TaskInbox({
         <>
           {todoist && (
             <>
-              {windowEnd === undefined ? <Hint>未完了タスク</Hint> : <CompletionRange {...interval(windowEnd)} />}
+              {windowEnd === undefined && <Hint>未完了タスク</Hint>}
               <ion-button
                 disabled={busy}
                 data-testid="tasks-completed"
@@ -330,14 +361,17 @@ export function TaskInbox({
                 batch.page.unsupported > 0 && <Hint>対応していない項目が{batch.page.unsupported}件あります。</Hint>
               )}
               {!batch.page.items.length && <Hint>このページに表示できる項目はありません。</Hint>}
-              {batch.page.items.map((item, index) => (
+              {batch.page.items.map((item: Item & { completedAt?: string }, index) => (
                 <ion-item
                   button
                   disabled={busy}
                   data-testid={'task-incoming-' + index}
-                  onClick={() => run(() => choose(batch, item))}
+                  onClick={() => run(() => choose(batch, item, index + 1))}
                 >
-                  <Summary value={item.value} />
+                  <Summary
+                    value={item.value}
+                    completion={item.completedAt ? { at: item.completedAt, position: index + 1 } : undefined}
+                  />
                 </ion-item>
               ))}
               {batch.page.incomplete && <Hint>取得上限に達しました。一覧は一部のみです。</Hint>}

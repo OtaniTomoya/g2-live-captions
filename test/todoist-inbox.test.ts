@@ -435,3 +435,33 @@ it.each(['disconnect', 'access', 'incomplete', 'missing', 'shared', 'reopened'])
     expect(await db.taskLinks.count()).toBe(0)
   },
 )
+
+it('identifies the selected completion and keeps both boundaries through approval', async () => {
+  const { send, overlays } = await preview()
+  await click(byText('一覧に戻る', 'ion-button'))
+  const items = ['one', 'two'].map((id, index) => ({
+    ...task,
+    id,
+    checked: true,
+    completed_at: new Date(Date.now() - 60000 - index * 5000).toISOString(),
+  }))
+  send
+    .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json({ items }))
+    .mockResolvedValueOnce(Response.json(project))
+  await click(byId('tasks-completed'))
+  await ready('task-incoming-1')
+  const bounds = Array.from(byId('completion-range').querySelectorAll('time'), (el) => el.textContent!)
+  const selected = byId('task-incoming-1').querySelector('time')!
+  expect(selected.dateTime).toBe(items[1]!.completed_at)
+  const label = selected.textContent!
+  expect(label).not.toBe(byId('task-incoming-0').querySelector('time')!.textContent)
+  await click(byId('task-incoming-1'))
+  await ready('tasks-apply')
+  for (const text of [...bounds, label]) expect(top().textContent).toContain(text)
+  const confirm = vi.spyOn(overlays, 'confirm')
+  overlays.confirmAnswers.push(false)
+  await click(byId('tasks-apply'))
+  await vi.waitFor(() => expect(confirm).toHaveBeenCalled())
+  for (const text of [...bounds, label]) expect(confirm.mock.calls[0]![0].message).toContain(text)
+})

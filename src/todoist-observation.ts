@@ -25,6 +25,19 @@ const activeTask = z.object({
   deadline: z.object({ date: z.iso.date() }).nullable(),
 })
 const finishedTask = activeTask.extend({ checked: z.literal(true), completed_at: z.iso.datetime({ offset: true }) })
+// A neighbour in the same second may be ineligible for import but must still be a valid completion.
+const completionRow = finishedTask.extend({
+  responsible_uid: todoistId.nullable(),
+  due: z.object({ is_recurring: z.boolean() }).nullable(),
+})
+function within(timestamp: string, interval: Interval) {
+  const time = Date.parse(timestamp)
+  return time >= Date.parse(interval.since) && time < Date.parse(interval.until)
+}
+export function validCompletionRow(input: unknown, project: string, interval: Interval) {
+  const row = completionRow.safeParse(input)
+  return row.success && row.data.project_id === project && within(row.data.completed_at, interval)
+}
 export type Interval = { since: string; until: string }
 const bound = z.iso.datetime({ precision: 3 })
 export function validInterval({ since, until }: Interval) {
@@ -41,8 +54,7 @@ export async function todoistObservation(input: unknown, project: string, settin
   const completedAt = parsed.data.completed_at
   if (interval) {
     if (!completedAt || !validInterval(interval)) return
-    const time = Date.parse(completedAt)
-    if (!Number.isFinite(time) || time < Date.parse(interval.since) || time >= Date.parse(interval.until)) return
+    if (!within(completedAt, interval)) return
   }
   const visible = title.replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
   const value = { title, due: deadline?.date ?? null, done: parsed.data.checked }

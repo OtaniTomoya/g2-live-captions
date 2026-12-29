@@ -329,3 +329,20 @@ it('rejects duplicate IDs in the confirmation window, including other tasks', as
   page({ results: [] })
   expect(await reader.verify(result.items[0]!)).toEqual({ error: 'changed' })
 })
+
+it.each([
+  [{ id: 'other' }, false],
+  [{ ...finished, id: 'other', project_id: 'elsewhere' }, false],
+  [{ ...finished, id: 'other', completed_at: interval.until }, false],
+  [{ ...finished, id: 'other', due: { is_recurring: true } }, true],
+  [{ ...finished, id: 'other', responsible_uid: 'someone' }, true],
+] as const)('checks unrelated completion rows for structural validity %#', async (other, valid) => {
+  const { completed, page } = setup()
+  const reader = completed(interval)
+  page({ items: [finished] })
+  const result = await reader.load()
+  if ('error' in result) throw Error()
+  page({ items: [finished, other] })
+  page({ results: [] })
+  expect(await reader.verify(result.items[0]!)).toEqual(valid ? result.items[0] : { error: 'changed' })
+})

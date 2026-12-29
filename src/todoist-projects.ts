@@ -5,7 +5,14 @@ import { abortable } from './llm/client'
 import { TODOIST_API } from './providers'
 import { limitedBody } from './search'
 import type { Selection } from './task-links'
-import { type Interval, todoistId as id, todoistObservation, unsafeTodoist, validInterval } from './todoist-observation'
+import {
+  type Interval,
+  todoistId as id,
+  todoistObservation,
+  unsafeTodoist,
+  validCompletionRow,
+  validInterval,
+} from './todoist-observation'
 
 const endpoint = TODOIST_API + '/api/v1/projects'
 
@@ -271,6 +278,7 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
         if (
           data.next_cursor ||
           matches.length !== 1 ||
+          !data.results.every((row) => validCompletionRow(row, list, narrow)) ||
           new Set(data.results.map((row) => row.id)).size !== data.results.length
         )
           throw 'changed'
