@@ -4,13 +4,16 @@ import { type Failure, type Source, taskReader } from './google-task-read'
 import { TASKS_API } from './providers'
 import { SECRET_FORMATS } from './secret-formats'
 
-const id = z
+export const googleId = z
   .string()
   .regex(/^[A-Za-z0-9_-]{1,512}$/)
   .refine((s) => !SECRET_FORMATS.some((pattern) => s.search(pattern) >= 0))
 const page = z.object({
   kind: z.literal('tasks#tasks'),
-  items: z.array(z.looseObject({ id })).max(100).default([]),
+  items: z
+    .array(z.looseObject({ id: googleId }))
+    .max(100)
+    .default([]),
   nextPageToken: z
     .string()
     .regex(/^[!-~]{1,2048}$/)
@@ -25,9 +28,9 @@ export function googleTaskItems(source: Source, list: string) {
   const { token, settings } = source
   function url(remote?: string) {
     if (
-      !id.safeParse(list).success ||
+      !googleId.safeParse(list).success ||
       unsafe(list) ||
-      (remote !== undefined && (!id.safeParse(remote).success || unsafe(remote)))
+      (remote !== undefined && (!googleId.safeParse(remote).success || unsafe(remote)))
     )
       throw 'unsafe'
     return new URL(TASKS_API + '/tasks/v1/lists/' + list + '/tasks' + (remote === undefined ? '' : '/' + remote))

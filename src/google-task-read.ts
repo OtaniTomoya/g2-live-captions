@@ -17,22 +17,30 @@ export function taskReader({ account, token, settings, signal, current }: Source
   const live = () => !signal.aborted && !settings.privateMode && current(account)
   const unsafe = (value: string) =>
     containsAccess(value, token) || containsStoredKey(value, settings) || escapedStoredKey(value, settings)
-  async function get(url: string) {
+  async function request(url: string, body?: string) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)])
     if (!live()) throw 'cancelled'
     if (!validResetId(account) || !token || !url.startsWith(TASKS_API + '/tasks/v1/') || unsafe(url)) throw 'unsafe'
     const response = await abortable(
       fetch(url, {
+        ...(body !== undefined && { method: 'POST', body }),
         signal: deadline,
         credentials: 'omit',
         redirect: 'error',
         referrerPolicy: 'no-referrer',
         cache: 'no-store',
-        headers: { Authorization: 'Bearer ' + token },
+        headers: {
+          Authorization: 'Bearer ' + token,
+          ...(body !== undefined && { 'Content-Type': 'application/json' }),
+        },
       }),
       deadline,
     )
-    if (!live() || response.redirected || response.status !== 200) {
+    if (
+      !live() ||
+      response.redirected ||
+      (response.status !== 200 && !(body !== undefined && response.status === 201))
+    ) {
       void response.body?.cancel().catch(() => {})
       if (!live()) throw 'cancelled'
       if (response.status === 401 || response.status === 403) throw 'access'
@@ -57,5 +65,11 @@ export function taskReader({ account, token, settings, signal, current }: Source
         return { error: 'unavailable' }
     }
   }
-  return { get, live, unsafe, failure }
+  return {
+    get: (url: string) => request(url),
+    insert: (url: string, body: string) => request(url, body),
+    live,
+    unsafe,
+    failure,
+  }
 }

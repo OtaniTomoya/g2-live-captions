@@ -970,8 +970,11 @@ describe('設定 > モード', () => {
     await input($('[data-field="qa-label-0"]'), '次の手順')
     await input($('[data-field="qa-prompt-0"]'), '次にすることを一つ挙げてください。')
     await click($('[data-testid="save-mode"]'))
-    const saved = h.store.get().modes.find((m) => m.name === '手順の確認')
-    if (!saved) throw new Error('missing saved mode')
+    const saved = await vi.waitFor(() => {
+      const mode = h.store.get().modes.find((m) => m.name === '手順の確認')
+      if (!mode) throw new Error('missing saved mode')
+      return mode
+    })
     expect(actionMenuLabels(actionsMenu(saved, ''))[0]).toBe('次の手順')
   })
 

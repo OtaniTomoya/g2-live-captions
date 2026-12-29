@@ -21,7 +21,7 @@ const labels = {
   deleteLocal: '端末から削除',
   same: '一致を記録',
 }
-function Summary({ value }: { value: Observation }) {
+export function Summary({ value }: { value: Observation }) {
   if (typeof value === 'string') return <Hint>{value === 'deleted' ? '削除済み' : '確認できません'}</Hint>
   return (
     <ion-label class="ion-text-wrap">
@@ -184,7 +184,9 @@ export function TaskInbox({ generation, close }: { generation: string; close: ()
           )}
           {preview.kind === 'conflict' && <Hint>両方の内容を確認してください。自動で上書きしません。</Hint>}
           {preview.kind === 'pending' && <Hint>先に送信結果を確認してください。</Hint>}
-          {preview.kind === 'upload' && <Hint>端末の変更があるため取り込めません。送信機能はまだ利用できません。</Hint>}
+          {preview.kind === 'upload' && (
+            <Hint>端末の変更があるため取り込めません。連携済みタスクの更新送信はまだ利用できません。</Hint>
+          )}
           <Hint>Google の内容</Hint>
           <ion-item>
             <Summary value={preview.incoming} />

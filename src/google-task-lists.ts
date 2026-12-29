@@ -13,7 +13,7 @@ const page = z.object({
     .regex(/^[!-~]{1,2048}$/)
     .optional(),
 })
-export function googleTaskLists(source: Source) {
+function candidates(source: Source) {
   const { token, settings, account } = source
   const { live, get, unsafe, failure } = taskReader(source)
   function candidate({ id, title }: z.infer<typeof list>, position: number) {
@@ -43,6 +43,22 @@ export function googleTaskLists(source: Source) {
       },
     }
   }
+  return candidate
+}
+export async function googleListName(source: Source, id: string) {
+  const { get, live, unsafe, failure } = taskReader(source)
+  try {
+    if (!list.shape.id.safeParse(id).success || unsafe(id)) throw 'unsafe'
+    const item = list.parse(await get(endpoint + '/' + id))
+    if (!live() || item.id !== id) throw 'changed'
+    return { title: candidates(source)(item, 1).title }
+  } catch (error) {
+    return failure(error)
+  }
+}
+export function googleTaskLists(source: Source) {
+  const candidate = candidates(source)
+  const { live, get, unsafe, failure } = taskReader(source)
   async function load(
     cursor?: string,
     seen = new Set<string>(),
