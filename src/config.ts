@@ -1198,6 +1198,9 @@ function matchesStoredKey(settings: Settings, matches: (key: string) => boolean)
   )
 }
 
+export function tessieKeyConflict(token: string, settings: Settings) {
+  return matchesStoredKey(settings, (key) => !!key && (key.includes(token) || token.includes(key)))
+}
 export function containsStoredKey(value: string, settings: Settings) {
   return matchesStoredKey(settings, (key) => value.includes(key))
 }

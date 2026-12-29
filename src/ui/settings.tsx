@@ -38,6 +38,7 @@ import { SelfCheckPage } from './selfcheck'
 import { SettingsSentence } from './settings-sentence'
 import { ModelPage } from './speech-model'
 import { CALDAV_REMOVAL, ONEDRIVE_REMOVAL, TODOIST_REMOVAL } from './store'
+import { TessiePage } from './tessie'
 import { TodoistPage } from './todoist'
 import { VaultPage } from './vault'
 
@@ -180,6 +181,9 @@ export function SettingsPage() {
         <ion-item button={true} detail={true} onClick={go(<CalendarPage tasks />)} data-testid="nav-googleTasks">
           <ion-label>Google Tasks</ion-label>
           <ion-note slot="end">{settings.googleTasks ? '連携情報あり' : '未連携'}</ion-note>
+        </ion-item>
+        <ion-item button detail onClick={go(<TessiePage />)} data-testid="nav-tessie">
+          <ion-label>車両の状態（Tessie）</ion-label>
         </ion-item>
         {(homeOrigin() || settings.home) && (
           <ion-item button detail onClick={go(<HomeAssistantPage />)} data-testid="nav-ha">

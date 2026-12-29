@@ -135,6 +135,7 @@ export function sttPresets(): readonly SttPreset[] {
 }
 export const GRAPH_ORIGIN = 'https://graph.microsoft.com'
 export const GITHUB_ORIGIN = 'https://api.github.com'
+export const TESSIE_API = 'https://api.tessie.com'
 export const TODOIST_API = 'https://api.todoist.com'
 export const TASKS_API = 'https://tasks.googleapis.com'
 export const TASKS_WORKERS: ReadonlySet<string> = new Set<string>()
@@ -290,6 +291,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
       GITHUB_ORIGIN,
       TASKS_API,
       TODOIST_API,
+      TESSIE_API,
       DOCS_ORIGIN,
       ...LLM_ORIGINS,
       ...STT_ORIGINS,
@@ -315,6 +317,7 @@ export function allowedSearx(origin: string): boolean {
       GITHUB_ORIGIN,
       TASKS_API,
       TODOIST_API,
+      TESSIE_API,
       DOCS_ORIGIN,
       ...TASKS_WORKERS,
       ...DRIVE_WORKERS,
@@ -369,6 +372,7 @@ export function networkWhitelist(): readonly string[] {
       GITHUB_ORIGIN,
       TASKS_API,
       TODOIST_API,
+      TESSIE_API,
       DOCS_ORIGIN,
       ...TASKS_WORKERS,
       ...DRIVE_WORKERS,

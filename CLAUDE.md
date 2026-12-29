@@ -298,3 +298,4 @@ module.
 - §274 src/dashboard-data.ts and dashboard-refresh.ts publish selected local snapshots and follow foreground changes. src/ui/dashboard-settings.tsx owns confirmation. Dexie v39 indexes recaps.at.
 - §§275–276 src/home-token.ts, home-state.ts and home-read.ts guard dedicated Home Assistant reads. src/ui/home-assistant.tsx handles the account and individual permissions. See test/home-*.test.ts.
 - §277 src/home-actions.ts chooses supported operations and src/home-command.ts binds one confirmed POST to the reviewed state. See test/home-{command,control}.test.ts.
+- §§278–279 src/tessie-state.ts projects the Tessie response. src/tessie.ts reads one VIN for src/ui/tessie.tsx. See test/tessie-*.test.ts.
