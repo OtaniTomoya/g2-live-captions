@@ -1,10 +1,12 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { type Settings, todoistKeyConflict, todoistToken } from '../config'
+import { reviewChoice } from '../task-choice'
 import { todoistCurrent } from '../todoist-account'
 import { probeTodoist } from '../todoist-projects'
 import { evChecked, evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
 import { useRecords } from './people'
+import { Picker } from './task-picker'
 import { useExport } from './use-export'
 
 const errors = {
@@ -42,6 +44,9 @@ export function TodoistPage() {
           </ion-button>
         )}
       </ion-list>
+      {account && !settings.privateMode && !controller.demo && editing !== settings && (
+        <Projects key={account.generation} account={account.generation} />
+      )}
     </Page>
   )
 }
@@ -193,5 +198,45 @@ function Editor({ settings, close }: { settings: Settings; close: () => void }) 
         キャンセル
       </ion-button>
     </div>
+  )
+}
+
+function Projects({ account }: { account: string }) {
+  const { store } = useEnv()
+  const { value, notice } = useRecords(
+    async () => ((await todoistCurrent(store.db, account)) ? reviewChoice(store.db, account, 'todoist') : null),
+    undefined,
+    true,
+  )
+  const [open, set] = useState(false)
+  const [message, say] = useState('')
+  if (!value) return notice
+  return (
+    <ion-list inset>
+      <ion-list-header>個人用プロジェクト</ion-list-header>
+      <Hint>{value.list ? '選択済みです。一覧で選択中のプロジェクトを確認できます。' : '未選択です。'}</Hint>
+      {open ? (
+        <Picker
+          review={value}
+          close={() => set(false)}
+          done={(text) => {
+            set(false)
+            say(text)
+          }}
+        />
+      ) : (
+        <ion-button
+          expand="block"
+          data-testid="lists-open"
+          onClick={() => {
+            say('')
+            set(true)
+          }}
+        >
+          プロジェクトの設定
+        </ion-button>
+      )}
+      {message && <Hint>{message}</Hint>}
+    </ion-list>
   )
 }
