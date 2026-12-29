@@ -1,0 +1,182 @@
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { reviewImport } from '../task-import'
+import type { TaskLink } from '../task-links'
+import { taskObservation, validSharedTask } from '../task-sync'
+import type { TaskRow } from '../tasks'
+import { todoistItems } from '../todoist-projects'
+import { Hint } from './common'
+import { useData, useEnv } from './env'
+import { useRecords } from './people'
+import { Summary } from './task-inbox'
+import { useExport } from './use-export'
+
+type Pair = { link: TaskLink; row: TaskRow }
+type Review = { pair: Pair; at: string; title: string; apply: () => Promise<unknown> }
+export function TodoistRemoval({ generation, close }: { generation: string; close: () => void }) {
+  const { store, overlays } = useEnv()
+  const { db } = store
+  const { settings } = useData()
+  const start = useRef(settings)
+  const { active, signal, anchor, lock } = useExport(settings, close, () => {})
+  useLayoutEffect(() => {
+    if (settings !== start.current) lock()
+  }, [settings])
+  const [preview, show] = useState<Review>()
+  const [message, say] = useState('')
+  const [busy, wait] = useState(false)
+  const running = useRef(false)
+  const { value, notice } = useRecords(
+    async () => {
+      const links = await db.taskLinks.where('generation').equals(generation).toArray()
+      const rows = await db.tasks.bulkGet(links.map((link) => link.local))
+      const pairs: Pair[] = []
+      links.forEach((link, i) => {
+        const row = rows[i]
+        const value = taskObservation(row)
+        if (row && typeof value !== 'string' && validSharedTask(value, settings)) pairs.push({ row, link })
+      })
+      return pairs
+    },
+    undefined,
+    true,
+  )
+  async function run(job: () => Promise<void>) {
+    if (!active() || running.current) return
+    running.current = true
+    wait(true)
+    say('')
+    try {
+      await job()
+    } catch {
+      if (active()) {
+        show(undefined)
+        say('削除を確認できませんでした。端末のタスクは削除していません。連携と履歴を確認してください。')
+      }
+    } finally {
+      running.current = false
+      if (active()) wait(false)
+    }
+  }
+  const verified = async () => active() && !settings.privateMode && (await store.verifyTodoist(settings)) && active()
+  async function inspect(pair: Pair) {
+    const { link, row } = pair
+    const account = settings.todoist
+    if (!account || !(await verified())) throw Error()
+    const selected = () => db.taskSelections.get('todoist')
+    const target = await selected()
+    if (!target || target.account !== account.generation || target.generation !== generation || link.write || !active())
+      throw Error()
+    const current = async () =>
+      (await db.taskLinks.get(row.id))?.stamp === link.stamp &&
+      (await db.tasks.get(row.id))?.revision === row.revision &&
+      (await verified())
+    if (!(await current())) throw Error()
+    if (!link.version.startsWith('t')) {
+      say('古い連携のため削除を確認できません。「タスクの取り込み」で先に照合してください。')
+      return
+    }
+    const reader = todoistItems(
+      { account: account.generation, token: account.apiKey, signal, settings, current: active, verifyTodoist: current },
+      target,
+      selected,
+    )
+    const title = await reader.personal()
+    const history = reader.deletion(link.remote, link.version, title)
+    const marker = await history.observe()
+    if ('error' in marker) throw Error()
+    const review = await reviewImport({ db, settings, active, verified: current }, target, marker, history)
+    if (!(await current())) throw Error()
+    if (review?.kind === 'conflict') {
+      say('端末側に変更があります。自動で削除しません。')
+      return
+    }
+    if (review?.kind !== 'deleteLocal' || !review.apply) throw Error()
+    show({ pair, at: marker.deletedAt, title, apply: review.apply })
+  }
+  async function remove(review: Review) {
+    if (
+      !(await overlays.confirm({
+        header: '端末から削除しますか？',
+        message:
+          '履歴は遅れて反映される場合があります。Todoist で対象タスクが削除済みであることを確認してください。端末のタスクと対応付けは失われます。議事録の原文は残ります。',
+        confirm: '端末から削除',
+        destructive: true,
+        signal,
+      })) ||
+      !active()
+    )
+      return
+    await review.apply()
+    if (active()) {
+      show(undefined)
+      say('端末から削除しました。')
+    }
+  }
+  const unchanged =
+    preview &&
+    value?.some(
+      ({ link, row }) =>
+        link.local === preview.pair.link.local &&
+        link.stamp === preview.pair.link.stamp &&
+        row.revision === preview.pair.row.revision,
+    )
+  return (
+    <div ref={anchor}>
+      <Hint>
+        選択したタスクの操作履歴を Todoist から取得し、削除を確認します。履歴が利用できない場合は削除できません。
+      </Hint>
+      <ion-button fill="clear" onClick={lock}>
+        閉じる
+      </ion-button>
+      {notice}
+      {busy && <Hint>確認中…</Hint>}
+      {message && <Hint>{message}</Hint>}
+      {preview && unchanged ? (
+        <>
+          <Hint>
+            プロジェクト　<bdi style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{preview.title}</bdi>
+            <br />
+            削除日時　{new Date(preview.at).toLocaleString('ja-JP')}
+          </Hint>
+          <ion-item>
+            <Summary value={taskObservation(preview.pair.row)} />
+          </ion-item>
+          <Hint>
+            {preview.pair.row.category}　{preview.pair.row.urgent ? '緊急' : '通常'}　
+            {preview.pair.row.minuteId ? '議事録から登録' : '個別に登録'}
+            <br />
+            登録日時　{new Date(preview.pair.row.createdAt).toLocaleString('ja-JP')}
+          </Hint>
+          <ion-button
+            data-testid="remove-local"
+            disabled={busy}
+            color="danger"
+            onClick={() => run(() => remove(preview))}
+          >
+            端末から削除
+          </ion-button>
+          <ion-button fill="clear" disabled={busy} onClick={() => show(undefined)}>
+            一覧に戻る
+          </ion-button>
+        </>
+      ) : (
+        <>
+          {preview && !busy && <Hint>内容が変わりました。もう一度確認してください。</Hint>}
+          {value?.length === 0 && <Hint>確認できるタスクはありません。</Hint>}
+          {value?.map((pair, i) => (
+            <ion-item
+              key={pair.link.stamp}
+              button
+              disabled={busy || !!pair.link.write}
+              data-testid={'check-removal-' + i}
+              onClick={() => run(() => inspect(pair))}
+            >
+              <Summary value={taskObservation(pair.row)} />
+              {pair.link.write && <ion-note>送信結果が未確認です</ion-note>}
+            </ion-item>
+          ))}
+        </>
+      )}
+    </div>
+  )
+}

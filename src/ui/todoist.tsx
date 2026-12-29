@@ -9,6 +9,7 @@ import { useRecords } from './people'
 import { TaskInbox } from './task-inbox'
 import { TaskOutbox } from './task-outbox'
 import { Picker } from './task-picker'
+import { TodoistRemoval } from './todoist-removal'
 import { useExport } from './use-export'
 
 const errors = {
@@ -212,6 +213,7 @@ function Projects({ account }: { account: string }) {
   )
   const [open, set] = useState(false)
   const [outbox, send] = useState<string>()
+  const [removal, remove] = useState<string>()
   const [inbox, receive] = useState<string>()
   const [message, say] = useState('')
   if (!value) return notice
@@ -219,7 +221,9 @@ function Projects({ account }: { account: string }) {
     <ion-list inset>
       <ion-list-header>個人用プロジェクト</ion-list-header>
       <Hint>{value.list ? '選択済みです。一覧で選択中のプロジェクトを確認できます。' : '未選択です。'}</Hint>
-      {outbox && outbox === value.generation ? (
+      {removal && removal === value.generation ? (
+        <TodoistRemoval generation={removal} close={() => remove(undefined)} />
+      ) : outbox && outbox === value.generation ? (
         <TaskOutbox service="todoist" generation={outbox} pending={value.pending} close={() => send(undefined)} />
       ) : inbox && inbox === value.generation ? (
         <TaskInbox service="todoist" generation={inbox} close={() => receive(undefined)} />
@@ -234,6 +238,18 @@ function Projects({ account }: { account: string }) {
         />
       ) : (
         <>
+          {value.generation && value.links.length > 0 && (
+            <ion-button
+              expand="block"
+              data-testid="tasks-removal"
+              onClick={() => {
+                say('')
+                remove(value.generation)
+              }}
+            >
+              Todoist 側の削除を確認
+            </ion-button>
+          )}
           {value.generation && (
             <ion-button
               expand="block"

@@ -66,6 +66,9 @@ export async function todoistObservation(input: unknown, project: string, settin
   )
     return
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(input)))
-  const version = Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('')
+  const digest = Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('')
+  const observed = Math.max(Date.parse(parsed.data.updated_at), completedAt ? Date.parse(completedAt) : 0)
+  if (!Number.isSafeInteger(observed) || observed <= 0) return
+  const version = 't' + observed + '_' + (completedAt ? Date.parse(completedAt) + '_' : '') + digest
   return { remote: id, version, value, scheduled: !!due, ...(completedAt ? { completedAt } : {}) }
 }

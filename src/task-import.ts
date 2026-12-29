@@ -9,7 +9,9 @@ import { TaskExpired, type TaskRow } from './tasks'
 import { todoistCurrent } from './todoist-account'
 import type { todoistItems } from './todoist-projects'
 
+type Removal = ReturnType<ReturnType<typeof todoistItems>['deletion']>
 type Reader =
+  | Removal
   | ReturnType<typeof googleTaskItems>
   | ReturnType<typeof todoistItems>
   | ReturnType<ReturnType<typeof todoistItems>['completed']>
@@ -45,7 +47,10 @@ export async function reviewImport(owner: Owner, chosen: Selection, observation:
   if (
     reader.service !== selection.service ||
     (reader.service === 'todoist' &&
-      (reader.generation !== selection.generation || value === 'deleted' || value.done !== 'range' in reader))
+      (reader.generation !== selection.generation ||
+        ('baseline' in reader
+          ? value !== 'deleted' || remote !== reader.remote
+          : value === 'deleted' || value.done !== 'range' in reader)))
   )
     throw new TaskExpired()
   const current = () =>
@@ -75,6 +80,7 @@ export async function reviewImport(owner: Owner, chosen: Selection, observation:
         return null
       return { ...base, kind: 'createLocal', value }
     }
+    if ('baseline' in reader && reader.baseline !== link.version) throw new TaskExpired()
     if (link.write) return { kind: 'pending' }
     const expected = await db.tasks.get(link.local)
     if (!expected) return null

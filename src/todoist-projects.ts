@@ -5,6 +5,7 @@ import { abortable } from './llm/client'
 import { TODOIST_API } from './providers'
 import { limitedBody } from './search'
 import type { Selection } from './task-links'
+import { latestDeletion } from './todoist-history'
 import {
   type Interval,
   todoistId as id,
@@ -224,16 +225,16 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
     )
   }
   const { active, unsafe, read, fail, pages, eligible, insert } = reader({ ...source, verifyTodoist: verified }, false)
-  async function personal() {
+  async function personal(expectedName?: string) {
     if (!id.safeParse(list).success || unsafe(list)) throw 'unsafe'
     const item = eligible(await read(new URL(endpoint + '/' + list)))
-    if (!item || item.id !== list) throw 'changed'
+    if (!item || item.id !== list || (expectedName !== undefined && item.name !== expectedName)) throw 'changed'
     return item.name
   }
-  async function fetchPage(cursor?: string, remote?: string, range?: Interval) {
+  async function fetchPage(cursor?: string, remote?: string, range?: Interval, expectedName?: string) {
     if (range && !validInterval(range)) throw 'unsafe'
     if (remote !== undefined && (!id.safeParse(remote).success || unsafe(remote))) throw 'unsafe'
-    await personal()
+    await personal(expectedName)
     const url = new URL(TODOIST_API + '/api/v1/tasks' + (range ? '/completed/by_completion_date' : ''))
     if (range) {
       url.searchParams.set('since', range.since)
@@ -244,7 +245,7 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
     if (remote !== undefined) url.searchParams.set('ids', remote)
     if (cursor) url.searchParams.set('cursor', cursor)
     const data = await read(url)
-    await personal()
+    await personal(expectedName)
     if (range) {
       const { items, next_cursor } = z
         .object({ items: response.shape.results, next_cursor: response.shape.next_cursor })
@@ -254,6 +255,48 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
     return data
   }
   const load = pages(fetchPage, (row) => todoistObservation(row, list, settings))
+  function deletion(remote: string, baseline: string, expectedName: string) {
+    async function history(cursor?: string) {
+      await personal(expectedName)
+      const url = new URL(TODOIST_API + '/api/v1/activities')
+      url.searchParams.set('object_type', 'item')
+      url.searchParams.set('object_id', remote)
+      url.searchParams.set('parent_project_id', list)
+      url.searchParams.set('workspace_id', 'null')
+      url.searchParams.set('limit', '200')
+      if (cursor) url.searchParams.set('cursor', cursor)
+      const data = await read(url)
+      await personal(expectedName)
+      return data
+    }
+    async function observe() {
+      try {
+        const marker = await latestDeletion(list, remote, baseline, history, unsafe)
+        if (!marker) throw 'changed'
+        const pending = response.parse(await fetchPage(undefined, remote, undefined, expectedName))
+        if (pending.results.length || pending.next_cursor) throw 'changed'
+        if (!active() || !(await verified()) || !active()) throw 'cancelled'
+        return {
+          remote,
+          version: 'd' + marker.id + '_' + Date.parse(marker.at),
+          deletedAt: marker.at,
+          value: 'deleted' as const,
+          scheduled: false,
+        }
+      } catch (error) {
+        return fail(error)
+      }
+    }
+    async function verify(before: { remote: string; version: string; value: unknown }) {
+      const expected = before.version
+      const at = 'deletedAt' in before ? before.deletedAt : undefined
+      if (remote !== before.remote || before.value !== 'deleted') return { error: 'changed' as const }
+      const next = await observe()
+      if ('error' in next || (next.version === expected && next.deletedAt === at)) return next
+      return { error: 'changed' as const }
+    }
+    return { service: 'todoist' as const, account, list, generation, baseline, remote, observe, verify }
+  }
   async function confirm(remote: string, single = false): Promise<Item | Failure> {
     try {
       const { results, next_cursor } = response.parse(await fetchPage(undefined, remote))
@@ -359,5 +402,6 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
     create,
     active,
     candidates,
+    deletion,
   }
 }
