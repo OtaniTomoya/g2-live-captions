@@ -10,12 +10,13 @@ import { type SharedTask, taskObservation, validSharedTask } from './task-sync'
 import { TaskExpired, type TaskRow } from './tasks'
 
 type Owner = { db: AppDB; source: Source; verify: () => Promise<boolean>; rejectAccess: () => void }
-function body(value: SharedTask) {
+export function googleTaskBody(value: Partial<SharedTask>, creating = false) {
   const [year, month, day] = value.due?.split('-').map(Number) ?? []
   return JSON.stringify({
     title: value.title,
-    status: value.done ? 'completed' : 'needsAction',
-    ...(value.due && { deadline: { date: { year, month, day } } }),
+    ...(value.done !== undefined && { status: value.done ? 'completed' : 'needsAction' }),
+    ...(value.due !== undefined &&
+      (!creating || value.due !== null) && { deadline: value.due ? { date: { year, month, day } } : null }),
   })
 }
 export function canCreateGoogleTask(source: Source, reviewed: TaskRow) {
@@ -32,7 +33,7 @@ export function canCreateGoogleTask(source: Source, reviewed: TaskRow) {
   )
     return false
   const visible = value.title.replace(/[\s\p{Default_Ignorable_Code_Point}\p{Cf}\u2800]/gu, '')
-  if (!visible || visible.includes(token) || unsafe(body(value))) return false
+  if (!visible || visible.includes(token) || unsafe(googleTaskBody(value))) return false
   return true
 }
 // Releasing an uncertain attempt is local. It must not require a live access token.
@@ -114,9 +115,9 @@ export function googleCreation(owner: Owner, target: Selection) {
     const attempt = await reserveTaskCreation(db, selection, reviewed, { settings, active })
     await check()
     const payload = await attempt.take()
-    if (!active() || body(payload) !== body(value)) throw new TaskExpired()
+    if (!active() || googleTaskBody(payload) !== googleTaskBody(value)) throw new TaskExpired()
     try {
-      const response = await insert(TASKS_API + '/tasks/v1/lists/' + list + '/tasks', body(payload))
+      const response = await insert(TASKS_API + '/tasks/v1/lists/' + list + '/tasks', googleTaskBody(payload, true))
       const result = await googleTaskObservation(response, settings, token)
       if (!result || result.value === 'deleted' || result.scheduled) throw new TaskExpired()
       await reconcile(attempt.id, result)

@@ -185,7 +185,7 @@ export function TaskInbox({ generation, close }: { generation: string; close: ()
           {preview.kind === 'conflict' && <Hint>両方の内容を確認してください。自動で上書きしません。</Hint>}
           {preview.kind === 'pending' && <Hint>先に送信結果を確認してください。</Hint>}
           {preview.kind === 'upload' && (
-            <Hint>端末の変更があるため取り込めません。連携済みタスクの更新送信はまだ利用できません。</Hint>
+            <Hint>端末の変更があるため取り込めません。「連携済みのタスク」で変更を確認してください。</Hint>
           )}
           <Hint>Google の内容</Hint>
           <ion-item>
