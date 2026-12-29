@@ -147,3 +147,37 @@ it('keeps an authorized refresh alive across phone navigation', async () => {
   await vi.waitFor(() => expect(h.local.data[briefKey]).toContain('やること'))
   expect(h.local.data[versionKey]).toBe('1')
 })
+
+import { SETTINGS_STORAGE_KEY } from '../src/config'
+
+it('checks persisted settings inside the lock before manual revocation', async () => {
+  const h = await setup()
+  await click(byText('表示内容を確認して許可'))
+  await vi.waitFor(() => expect(top().textContent).toContain('オン'))
+  const grant = await h.db.dashboard.get('current')
+  if (!grant) throw Error()
+  const lock = vi.spyOn(navigator.locks, 'request')
+  lock.mockImplementationOnce(async (_name, work) => {
+    h.kv.data[SETTINGS_STORAGE_KEY] = JSON.stringify({ ...h.store.get().settings, debugLog: true })
+    return (work as () => Promise<void>)()
+  })
+  await expect(h.env.store.disableDashboard(grant.generation)).rejects.toThrow()
+  expect(lock).toHaveBeenCalled()
+  expect(await h.db.dashboard.get('current')).toEqual(grant)
+  expect(h.local.data[briefKey]).toContain('やること')
+})
+
+it('retries pending native cleanup once on foreground return', async () => {
+  const h = await setup()
+  const stop = h.env.store.observeDashboard(h.controller, vi.fn())
+  try {
+    window.dispatchEvent(new Event('pagehide'))
+    h.local.data[briefKey] = '残留'
+    await h.db.dashboard.put({ id: 'current', state: 'pending', generation: crypto.randomUUID() })
+    window.dispatchEvent(new Event('pageshow'))
+    await vi.waitFor(() => expect(h.local.data[briefKey]).toBe(''))
+    await vi.waitFor(async () => expect((await h.db.dashboard.get('current'))?.state).toBe('off'))
+  } finally {
+    stop?.()
+  }
+})

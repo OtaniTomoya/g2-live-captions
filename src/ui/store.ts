@@ -731,7 +731,13 @@ export class AppStore {
       disableDashboard: (generation: string) =>
         edit(async () => {
           if (!this.kv.dashboard) throw Error()
-          await revokeDashboard(this.db, this.kv.dashboard, generation)
+          const settings = this.data.settings
+          await revokeDashboard(
+            this.db,
+            this.kv.dashboard,
+            generation,
+            async () => active() && (await this.vaultSettingsCurrent(settings)) && active(),
+          )
         }),
       refreshDashboard: (generation: string, owned: () => boolean) =>
         edit(async () => {

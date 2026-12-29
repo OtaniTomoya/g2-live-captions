@@ -1,7 +1,13 @@
 import { liveQuery } from 'dexie'
 import type { Settings } from './config'
 import { dashboardData, publishDashboard } from './dashboard-data'
-import { type DashboardPermission, readDashboard, recoverDashboard, revokeDashboard } from './dashboard-permission'
+import {
+  type DashboardPermission,
+  readDashboard,
+  recoverDashboard,
+  retryPendingDashboard,
+  revokeDashboard,
+} from './dashboard-permission'
 import type { DashboardStorage } from './dashboard-storage'
 import type { AppDB } from './db'
 
@@ -54,7 +60,7 @@ export function watchDashboard(
             await recoverDashboard(db, native, origin)
           } catch {}
           if (current()) warn()
-        } else if (next) await update(next.grant, next.key)
+        } else if (next?.grant) await update(next.grant, next.key)
         else last = ''
       }
     } finally {
@@ -64,15 +70,25 @@ export function watchDashboard(
   async function projection() {
     const grant = await readDashboard(db).catch(() => null)
     if (grant === null) return null
+    if (grant?.state === 'pending') return { pending: grant.generation }
     if (grant?.state !== 'active') return
     const value = grant.origin === origin ? await dashboardData(db, settings, at, grant).catch(() => null) : null
     return { grant, key: grant.generation + value }
   }
   let latest: Awaited<ReturnType<typeof projection>>
   if (!current()) return
+  let first = true
   const sub = liveQuery(projection).subscribe({
     next: (value) => {
-      latest = value
+      const resume = first
+      first = false
+      if (value && 'pending' in value && value.pending) {
+        if (resume && current())
+          void retryPendingDashboard(db, native, value.pending).catch(() => {
+            if (current()) warn()
+          })
+        latest = undefined
+      } else latest = value
       queued = true
       void drain()
     },
