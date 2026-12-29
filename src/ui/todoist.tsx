@@ -89,17 +89,22 @@ function Editor({ settings, close }: { settings: Settings; close: () => void }) 
     try {
       const generation = crypto.randomUUID()
       if (!remove) {
+        let readFailed = false
         const result = await probeTodoist({
           settings,
           token,
           account: generation,
           signal,
           current: active,
-          verifyTodoist: store.verifyTodoist,
+          verifyTodoist: async (expected) =>
+            store.verifyTodoist(expected).catch(() => {
+              readFailed = true
+              return false
+            }),
         })
         if (!active()) return
         if ('error' in result) {
-          say(errors[result.error])
+          say(readFailed ? '端末の設定を読み取れません。アプリを開き直してください。' : errors[result.error])
           return
         }
       }
@@ -138,6 +143,15 @@ function Editor({ settings, close }: { settings: Settings; close: () => void }) 
                   autocorrect="off"
                   autocapitalize="off"
                   spellcheck={false}
+                  onPaste={(event: ClipboardEvent) => {
+                    if (!event.clipboardData || /[\r\n]/.test(event.clipboardData.getData('text/plain'))) {
+                      event.preventDefault()
+                      clear()
+                      agree(false)
+                      validate(false)
+                      say('改行を含めずにトークンだけを貼り付けてください。')
+                    }
+                  }}
                   onionInput={(e: Event) => {
                     if (!active() || running.current) return
                     const value = evValue(e)

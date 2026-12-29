@@ -430,7 +430,12 @@ export class AppStore {
             // The native bridge also compares its last verified document before writing.
             if (guard) {
               const saved = await loadSettings(this.kv, { verifyOnly: true })
-              if (sameTodoist(saved.todoist, next.todoist)) await saveSettings(this.kv, { ...saved, todoist: null })
+              if (sameTodoist(saved.todoist, next.todoist)) {
+                // Keep the in-memory baseline (including unset summaryGeneration) usable for a retry.
+                const unchanged =
+                  JSON.stringify(SettingsSchema.parse(saved)) === JSON.stringify(SettingsSchema.parse(next))
+                await this.persistSettings(unchanged ? this.data.settings : { ...saved, todoist: null }, true)
+              }
             }
             throw error
           }

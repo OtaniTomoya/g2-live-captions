@@ -111,6 +111,10 @@ it('does not activate a token when the page disappears during native storage', a
   expect((await loadSettings(kv)).todoist).toBeNull()
   await settle()
   expect((await db.todoistEpoch.get('current'))?.revision ?? null).toBeNull()
+  kv.set = set
+  await enter()
+  await click(submit())
+  await vi.waitFor(async () => expect((await loadSettings(kv)).todoist?.apiKey).toBe(token))
 })
 it('disallows new connections in private mode', async () => {
   const { send } = await open(configured({ privateMode: true }))
@@ -169,7 +173,7 @@ it.each(['same', 'newer', 'unreadable'])(
   async (reason) => {
     const { kv, db } = await open()
     const newer = { apiKey: 'b'.repeat(40), generation: crypto.randomUUID() }
-    vi.spyOn(db.todoistEpoch, 'put').mockImplementationOnce(async () => {
+    vi.spyOn(db.todoistEpoch, 'put').mockImplementationOnce(() => {
       if (reason === 'newer') {
         const key = Object.keys(kv.data)[0]!
         kv.data[key] = JSON.stringify({ ...JSON.parse(kv.data[key]!), todoist: newer })
@@ -186,3 +190,32 @@ it.each(['same', 'newer', 'unreadable'])(
     expect(await db.todoistEpoch.count()).toBe(0)
   },
 )
+it.each([true, false])('reports native settings read failure separately from network, before=%s', async (before) => {
+  const { kv, send } = await open()
+  await enter()
+  const fail = () => vi.spyOn(kv, 'get').mockRejectedValueOnce(new Error(token))
+  if (before) fail()
+  else
+    send.mockImplementationOnce(async () => {
+      fail()
+      return ok()
+    })
+  await click(submit())
+  await vi.waitFor(() => expect(top().textContent).toContain('端末の設定を読み取れません'))
+  expect(top().textContent).not.toContain(token)
+  expect(send).toHaveBeenCalledTimes(before ? 0 : 1)
+  expect((await loadSettings(kv)).todoist).toBeNull()
+})
+it.each(['\n', '\r', '\r\n'])('refuses a paste before password input can normalize line breaks %#', async (line) => {
+  const { send } = await open()
+  await enter()
+  const event = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'clipboardData', { value: { getData: () => token + line } })
+  field().dispatchEvent(event)
+  await settle()
+  expect(event.defaultPrevented).toBe(true)
+  expect((field() as HTMLInputElement).value).toBe('')
+  expect(disabled(submit())).toBe(true)
+  await click(submit())
+  expect(send).not.toHaveBeenCalled()
+})
