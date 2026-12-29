@@ -121,6 +121,7 @@ it.each([true, false])('refreshes only selected data and stops on abort (%s)', a
   const native = dashboardStorage(kv, kv, kv, {
     request: (_name: string, work: () => Promise<void>) => work(),
   } as LockManager)
+  const publish = vi.spyOn(native, 'publish')
   await grant(true, false)
   const life = new AbortController()
   const warn = vi.fn()
@@ -145,13 +146,17 @@ it.each([true, false])('refreshes only selected data and stops on abort (%s)', a
       expect(values.get(versionKey)).toBe('1')
       expect(values.get(dirtyKey)).toBe('')
     })
+    expect(publish).toHaveBeenCalledTimes(1)
+    await publish.mock.results[0]?.value
     kv.set.mockClear()
     await db.recaps.clear()
     await db.tasks.update('test', { revision: 2 })
     await new Promise((resolve) => setTimeout(resolve, 60))
     expect(kv.set).not.toHaveBeenCalled()
     await db.tasks.update('test', { title: '更新' })
-    await vi.waitFor(() => expect(values.get(briefKey)).toContain('更新'))
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(2))
+    await publish.mock.results[1]?.value
+    expect(values.get(briefKey)).toContain('更新')
     life.abort()
     await db.tasks.clear()
     await new Promise((resolve) => setTimeout(resolve, 60))
