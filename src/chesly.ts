@@ -113,7 +113,7 @@ export async function discoverChesly({
     const { user, key } = identity.parse(me.data)
     const owner = cheslyOwner.parse({ user: user.id, key: key.id, scope: key.scope })
     const unsafe = (s: string) =>
-      [s, s.normalize('NFKC')].some(
+      [s, s.normalize('NFKC'), s.replace(/\p{Default_Ignorable_Code_Point}/gu, '').normalize('NFKC')].some(
         (value) => known(value) || containsStoredKey(value, settings) || value.includes(token),
       )
     if (unsafeCheslyOwner(owner, settings) || owner.user.includes(token) || owner.key.includes(token))

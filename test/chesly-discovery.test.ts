@@ -226,3 +226,7 @@ it('allows joined emoji while rejecting directional overrides', async () => {
   setup([{ ...inbox, display_name: 'abc\u202Etest' }])
   expect(await discoverChesly(opts())).toHaveProperty('error')
 })
+it('rejects credentials visually joined across invisible characters', async () => {
+  setup([{ ...inbox, display_name: token.replace('ck_', 'ck_\u200D') }])
+  expect(await discoverChesly(opts())).toEqual({ error: 'unsafe' })
+})

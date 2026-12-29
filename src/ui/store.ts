@@ -189,20 +189,29 @@ export class AppStore {
         JSON.stringify(SettingsSchema.parse({ ...settings, ...this.startupOverrides }))
     )
   }
-  private async connectionCurrent(settings: Settings) {
+  private async connectionCurrent(settings: Settings, unlink = false) {
     return (
       (await this.vaultSettingsCurrent(settings)) &&
-      !(await this.db.deletion.count()) &&
+      !(unlink ? await this.db.deletion.get('all') : await this.db.deletion.count()) &&
       !this.deletion &&
       settings === this.data.settings
     )
   }
   updateVaultConnection(expected: Settings, active: () => boolean, fn: (s: Settings) => Settings) {
+    let next: Settings
     return this.writeSettings(
-      fn,
+      () => next,
       false,
       async () => {
-        if (!(await this.connectionCurrent(expected)) || !active()) throw new ExpiredScreen()
+        if (!active() || expected !== this.data.settings) throw new ExpiredScreen()
+        next ??= fn(expected)
+        const unlink =
+          expected.privateMode &&
+          (['chesly', 'home', 'webdav', 'obsidian'] as const).some(
+            (k) =>
+              expected[k] && next[k] === null && JSON.stringify({ ...expected, [k]: null }) === JSON.stringify(next),
+          )
+        if (!(await this.connectionCurrent(expected, unlink)) || !active()) throw new ExpiredScreen()
       },
       active,
     )

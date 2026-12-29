@@ -124,3 +124,27 @@ it('accepts a key identifier with a key_ prefix through storage', async () => {
   await vi.waitFor(() => expect(h.store.get().settings.chesly?.owner.key).toBe('key_12345678'))
   expect((await loadSettings(h.kv)).chesly?.owner.key).toBe('key_12345678')
 })
+
+import { configured } from './helpers/ui'
+
+it.each(['privacy', 'all'] as const)('permits only local privacy unlink with pending %s', async (scope) => {
+  const connection = {
+    apiKey: key,
+    owner: { user: 'usr_demo', key: 'key_a', scope: 'read' as const },
+    revision: crypto.randomUUID(),
+  }
+  const h = await harness(configured({ privateMode: true, chesly: connection }))
+  await h.db.deletion.put({ scope, id: 'other' })
+  const fetch = vi.fn()
+  vi.stubGlobal('fetch', fetch)
+  h.env.nav.selectTab('settings')
+  await vi.waitFor(() => expect($('[data-testid="nav-chesly"]')).toBeTruthy())
+  await click($('[data-testid="nav-chesly"]'))
+  await click(byText('連携を解除'))
+  await click(byText('解除する'))
+  if (scope === 'privacy') await vi.waitFor(() => expect(h.store.get().settings.chesly).toBeNull())
+  else await vi.waitFor(() => expect(top().textContent).toContain('保存に失敗'))
+  expect((await loadSettings(h.kv)).chesly).toEqual(scope === 'privacy' ? null : connection)
+  expect((await h.db.deletion.get(scope))?.id).toBe('other')
+  expect(fetch).not.toHaveBeenCalled()
+})
