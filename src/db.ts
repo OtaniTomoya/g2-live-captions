@@ -245,6 +245,8 @@ export class AppDB extends Dexie {
   segments!: EntityTable<SegmentRow, 'id'>
   cues!: EntityTable<CueRow, 'id'>
   usage!: EntityTable<UsageRow, 'day'>
+  taskSelections!: EntityTable<import('./task-links').Selection, 'service'>
+  taskLinks!: EntityTable<import('./task-links').TaskLink, 'local'>
   tasks!: EntityTable<TaskRow, 'id'>
   minutes!: EntityTable<MinuteRow, 'id'>
   deletion!: EntityTable<{ scope: 'all' | 'privacy'; id: string }, 'scope'>
@@ -275,6 +277,10 @@ export class AppDB extends Dexie {
     this.version(19).stores({ reminders: 'id,at' })
     this.version(25).stores({ voices: 'id,modeId' })
     this.version(33).stores({ obsEpoch: 'id', obsGrants: 'mode' })
+    this.version(34).stores({
+      taskSelections: 'service,&generation',
+      taskLinks: 'local,generation,&[generation+remote]',
+    })
     this.version(32).stores({ davEpoch: 'id', davGrants: 'mode' })
     this.version(31).stores({ githubEpoch: 'id', githubGrants: 'mode' })
     this.version(30).stores({ folderGrants: 'mode' })
@@ -626,6 +632,7 @@ export async function deleteSession(db: AppDB, id: string): Promise<void> {
       db.cues,
       db.minutes,
       db.tasks,
+      db.taskLinks,
       db.recaps,
       db.places,
       db.overviews,
@@ -644,7 +651,9 @@ export async function deleteSession(db: AppDB, id: string): Promise<void> {
       await db.audioInfo.delete(id)
       await unlinkRecording(db, id)
       await db.recaps.delete(id)
-      await db.tasks.where('sessionId').equals(id).delete()
+      const tasks = db.tasks.where('sessionId').equals(id)
+      await db.taskLinks.bulkDelete(await tasks.primaryKeys())
+      await tasks.delete()
       await db.segments.where('sessionId').equals(id).delete()
       await db.cues.where('sessionId').equals(id).delete()
       await db.minutes.where('sessionId').equals(id).delete()
@@ -937,6 +946,8 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.usage.clear(),
       db.minutes.clear(),
       db.tasks.clear(),
+      db.taskLinks.clear(),
+      db.taskSelections.clear(),
       db.recaps.clear(),
       db.recapSettings.clear(),
       db.retention.clear(),

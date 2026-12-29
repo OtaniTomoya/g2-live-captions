@@ -313,3 +313,51 @@ it('does not waive the empty target requirement for Obsidian delivery grants', a
   expect(await target.obsGrants.toArray()).toEqual([grant])
   expect(await target.sessions.count()).toBe(0)
 })
+
+import { commitIncoming, selectTaskList } from '../src/task-links'
+
+it('restores only local task content without the external selection or binding', async () => {
+  const selection = (await selectTaskList(
+    db,
+    'google',
+    undefined,
+    { account: 'exampleAccount', list: 'exampleList' },
+    () => true,
+  ))!
+  const local = await commitIncoming(
+    db,
+    {
+      selection,
+      version: 'exampleVersion',
+      remote: 'exampleRemote',
+      kind: 'createLocal',
+      value: { title: '確認項目', due: null, done: false },
+    },
+    settings,
+    () => true,
+  )
+  const snapshot = new TextDecoder().decode((await run()).bytes)
+  for (const id of [
+    selection.account,
+    selection.list,
+    selection.generation,
+    selection.importStamp,
+    'exampleRemote',
+    'exampleVersion',
+    (await db.taskLinks.get(local))!.stamp,
+  ]) {
+    expect(snapshot).not.toContain(id)
+  }
+  await restore()
+  expect(await target.taskSelections.count()).toBe(0)
+  expect(await target.taskLinks.count()).toBe(0)
+  expect(await target.tasks.toArray()).toMatchObject([{ title: '確認項目', status: 'open', imported: true }])
+})
+it('requires clearing a selected list before restoring an empty device', async () => {
+  const selection = await selectTaskList(target, 'caldav', undefined, { account: 'a', list: 'b' }, () => true)
+  await expect(restore()).rejects.toMatchObject({ reason: 'unavailable' })
+  expect(await target.taskSelections.get('caldav')).toEqual(selection)
+  await selectTaskList(target, 'caldav', selection!.generation, null, () => true)
+  await restore()
+  expect(await target.sessions.count()).toBe(1)
+})

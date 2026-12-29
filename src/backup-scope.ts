@@ -10,6 +10,8 @@ export const backupScope = {
   cards: 'projection',
   modes: 'projection',
   tasks: 'projection',
+  taskLinks: 'excluded',
+  taskSelections: 'excluded',
   recapSettings: 'projection',
   audioChunks: 'excluded',
   audioInfo: 'excluded',
