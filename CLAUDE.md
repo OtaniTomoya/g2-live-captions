@@ -290,3 +290,4 @@ module.
 - §§265–266 src/caldav-content.ts uses @sdxc/icalendar for standalone VTODOs. src/caldav-lists.ts and src/caldav-discovery.ts validate task-only REPORT responses and verify individual GETs. See test/caldav-{content,report,read}.test.ts.
 - §267 src/ui/todoist.tsx opens the CalDAV inbox. src/ui/task-inbox.tsx and src/task-import.ts handle per-item approval and local binding. See test/caldav-inbox.test.ts.
 - §268 src/caldav-create.ts, src/caldav-discovery.ts and src/ui/caldav-outbox.tsx handle one approved creation and reconciliation. See test/caldav-{create,outbox}.test.ts.
+- §269 src/caldav-linked.ts, src/ui/caldav-linked.tsx and src/caldav-discovery.ts handle conditional linked updates and deletion. See test/caldav-linked{,-ui}.test.ts.

@@ -1387,3 +1387,7 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 - Use an isolated task-only test server. Verify CORS for conditional PUT, 201 and readable ETag. Check the exact shared fields and absence of category, urgency and minutes. Refuse stale selections, renames, privacy and changed local revisions.
 - Drop the PUT response after creation. Restart and inspect the pending task. Confirm recovery via GET only and conditional reread. Test changed ETag, wrong UID, 412 and manual abandonment without remote mutation or local loss.
 - Verify the server rejects the 101st member and a REPORT over 512 KiB before committing a write. Confirm pre-dispatch list failures leave no pending attempt and equal titles show private distinctions only on the phone.
+
+### §269 CalDAV linked operations
+- Compare, edit the title, change and clear a date, complete and reopen a synthetic VTODO. Check preservation of server-only fields and use of the exact strong If-Match. Confirm a stale version fails and non-overlapping changes merge only after approval.
+- Cancel deletion, then use a separate unchanged test item for confirmed deletion. Check 204, 404, 412, permission loss and a late local edit. Verify no replay after interruption. Confirm local cleanup alone sends no DELETE.
