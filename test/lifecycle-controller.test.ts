@@ -15798,3 +15798,16 @@ it.each([true, false])('rejects Todoist credentials before unsaved provider test
   expect(testStt).not.toHaveBeenCalled()
   expect(testLlm).not.toHaveBeenCalled()
 })
+
+it('notifies dashboard observers when the idle host resumes', () => {
+  const env = setup()
+  env.c.suspendProcessing('page')
+  const old = env.c.playbackSignal
+  const resumed = vi.fn()
+  const off = env.c.subscribe(() => resumed(env.c.playbackSignal))
+  env.c.resumeProcessing()
+  off()
+  expect(old.aborted).toBe(true)
+  expect(env.c.playbackSignal.aborted).toBe(false)
+  expect(resumed).toHaveBeenCalledWith(env.c.playbackSignal)
+})

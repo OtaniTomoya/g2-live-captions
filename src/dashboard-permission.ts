@@ -36,8 +36,32 @@ export async function allowDashboard(
   })
   return grant
 }
-export async function revokeDashboard(db: AppDB, native: DashboardStorage, expected: string) {
-  return resetDashboard(db, native, undefined, undefined, expected)
+export async function revokeDashboard(
+  db: AppDB,
+  native: DashboardStorage,
+  expected: string,
+  verify?: () => Promise<boolean>,
+) {
+  return resetDashboard(db, native, verify, undefined, expected)
+}
+// An initial publication uses the same generation for its pending and active states.
+export async function retryPendingDashboard(
+  db: AppDB,
+  native: DashboardStorage,
+  expected: string,
+  startup?: { origin: string | undefined },
+) {
+  let superseded = false
+  try {
+    await revokeDashboard(db, native, expected, async () => {
+      const value = await readDashboard(db)
+      const changedSite = startup && value?.state === 'active' && value.origin !== startup.origin
+      superseded = value?.generation !== expected || (value.state !== 'pending' && !changedSite)
+      return !superseded
+    })
+  } catch (error) {
+    if (!superseded) throw error
+  }
 }
 export async function resetDashboard(
   db: AppDB,
@@ -87,7 +111,8 @@ export async function recoverDashboard(db: AppDB, native: DashboardStorage, orig
     return
   }
   const value = parsed.data
-  if (value && (value.state === 'pending' || (value.state === 'active' && value.origin !== origin))) {
+  if (value?.state === 'pending') return retryPendingDashboard(db, native, value.generation, { origin })
+  if (value?.state === 'active' && value.origin !== origin) {
     await revokeDashboard(db, native, value.generation)
     return
   }

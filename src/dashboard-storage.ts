@@ -61,13 +61,24 @@ export function dashboardStorage(
         await afterClear?.()
       }),
     recover: () => cleanup(recover),
-    publish: async (snapshot: () => Promise<string>) => {
+    publish: async (
+      snapshot: () => Promise<string>,
+      initial?: { prepare: () => Promise<void>; commit: () => Promise<void> },
+    ) => {
       if (!locks) throw Error('この端末ではダッシュボードを更新できません')
       await locks.request(lock, async () => {
         await recover()
+        await initial?.prepare()
         const value = await snapshot()
         const current = async () => (await snapshot()) === value
         if (!value || new TextEncoder().encode(value).length > 512) throw Error()
+        if (
+          !initial &&
+          (await version.get(versionKey)) === '1' &&
+          (await brief.get(briefKey)) === value &&
+          (await current())
+        )
+          return
         try {
           await put(marker, dirtyKey, '1')
           await put(version, versionKey, '')
@@ -78,6 +89,7 @@ export function dashboardStorage(
           if ((await snapshot()) !== value) throw Error()
           await put(marker, dirtyKey, '')
           if ((await snapshot()) !== value) throw Error()
+          await initial?.commit()
         } catch {
           await erase()
           throw Error('表示の更新を中止しました')

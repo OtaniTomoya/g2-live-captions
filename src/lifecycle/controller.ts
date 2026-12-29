@@ -1802,9 +1802,10 @@ export class LifecycleController implements AppController {
       this.hubSuspended = null
       this.lens.render()
     }
-    if (!this.disposed && !this.hubBackground && !this.hubSuspended && this.playbackSignal.aborted)
+    if (!this.disposed && !this.hubBackground && !this.hubSuspended && this.playbackSignal.aborted) {
       this.playbackLifetime = new AbortController()
-    if (this.run) this.changed()
+      this.changed()
+    } else if (this.run) this.changed()
     this.resumeJobs()
   }
 
