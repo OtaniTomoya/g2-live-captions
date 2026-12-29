@@ -29,6 +29,7 @@
     "@openclaw/gateway-protocol": "2026.12.22",
     "@pipedog/resampler-wasm": "0.12.0",
     "@ricky0123/vad-web": "0.0.31",
+    "@sdxc/icalendar": "2026.12.22",
     "@soniox/client": "2.7.1",
     "@zip.js/zip.js": "2.27.0",
     "csv-parse": "7.0.3",

@@ -287,3 +287,4 @@ module.
 
 - §262 src/personal-task-account.ts shares generation checks between Todoist and CalDAV. src/ui/store.ts and src/config.ts enforce credential separation and readback. See test/caldav-{account,store,cross}.test.ts.
 - §§263–264 src/ui/todoist.tsx, src/task-choice.ts and src/ui/task-picker.tsx handle phone setup and confirmed CalDAV collection selection. See test/caldav-{ui,picker}.test.ts.
+- §§265–266 src/caldav-content.ts uses @sdxc/icalendar for standalone VTODOs. src/caldav-lists.ts and src/caldav-discovery.ts validate task-only REPORT responses and verify individual GETs. See test/caldav-{content,report,read}.test.ts.
