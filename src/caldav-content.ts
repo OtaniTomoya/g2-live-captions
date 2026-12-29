@@ -31,6 +31,12 @@ function time(text: string) {
 function plain(property: ICalendar.Property) {
   return Object.keys(property.parameters).length === 0
 }
+// Only names and standardized tokens are case insensitive. Keep TEXT and UID exact.
+function canonicalLine(line: string) {
+  return line
+    .replace(/^[a-z0-9-]+(?:;value=date)?(?=:)/i, (name) => name.toUpperCase())
+    .replace(/^(BEGIN|END|STATUS|CALSCALE):[a-z-]+$/i, (token) => token.toUpperCase())
+}
 function taskContent(raw: string, settings: Settings) {
   if (
     settings.privateMode ||
@@ -53,7 +59,7 @@ function taskContent(raw: string, settings: Settings) {
     todo?.name !== 'VTODO' ||
     todo.components.length ||
     calendar.properties.length > 1 ||
-    calendar.properties.some((p) => p.name !== 'CALSCALE' || p.value !== 'GREGORIAN' || !plain(p))
+    calendar.properties.some((p) => p.name !== 'CALSCALE' || p.value.toUpperCase() !== 'GREGORIAN' || !plain(p))
   )
     return null
   // The library normalizes repeated calendar headers. Require a lossless round trip
@@ -63,13 +69,21 @@ function taskContent(raw: string, settings: Settings) {
       .replace(/\r?\n[ \t]/g, '')
       .split(/\r?\n/)
       .filter(Boolean)
+      .map(canonicalLine)
       .sort()
       .join('\n')
   if (lines(raw) !== lines(stringify(calendar))) return null
   const properties = new Map<string, string>()
   for (const p of todo.properties) {
     if (!fields.has(p.name) || properties.has(p.name)) return null
-    if (p.name === 'DUE' ? JSON.stringify(p.parameters) !== '{"VALUE":["DATE"]}' : !plain(p)) return null
+    if (
+      p.name === 'DUE'
+        ? Object.keys(p.parameters).length !== 1 ||
+          p.parameters.VALUE?.length !== 1 ||
+          p.parameters.VALUE[0]?.toUpperCase() !== 'DATE'
+        : !plain(p)
+    )
+      return null
     properties.set(p.name, p.value)
   }
   const uid = properties.get('UID')
@@ -77,7 +91,7 @@ function taskContent(raw: string, settings: Settings) {
   const stamp = properties.get('DTSTAMP')
   if (
     !uid ||
-    !/^[A-Za-z0-9_.@-]{1,255}$/.test(uid) ||
+    !/^[A-Za-z0-9_.@:-]{1,255}$/.test(uid) ||
     SECRET_FORMATS.some((re) => uid.search(re) >= 0) ||
     containsStoredKey(uid, settings) ||
     !summary ||
@@ -90,13 +104,22 @@ function taskContent(raw: string, settings: Settings) {
   const deadline = properties.get('DUE')
   if (deadline !== undefined && !/^\d{8}$/.test(deadline)) return null
   const due = deadline?.replace(/^(\d{4})(\d\d)(\d\d)$/, '$1-$2-$3') ?? null
-  const status = properties.get('STATUS') ?? 'NEEDS-ACTION'
+  const status = properties.get('STATUS')?.toUpperCase() ?? 'NEEDS-ACTION'
   const done = status === 'COMPLETED'
   if (!done && (status !== 'NEEDS-ACTION' || properties.has('COMPLETED'))) return null
   for (const key of ['CREATED', 'LAST-MODIFIED', 'COMPLETED'])
     if (properties.has(key) && !time(properties.get(key)!)) return null
   if (properties.has('PERCENT-COMPLETE') && properties.get('PERCENT-COMPLETE') !== (done ? '100' : '0')) return null
   if (properties.has('PRIORITY') && !/^[0-9]$/.test(properties.get('PRIORITY')!)) return null
+  const classification = properties.get('CLASS')
+  if (classification !== undefined && !/^[A-Za-z0-9-]+$/.test(classification)) return null
+  const description = properties.get('DESCRIPTION')
+  if (
+    description !== undefined &&
+    (/\p{Cc}/u.test(description.replaceAll('\t', '')) ||
+      escapeText(unescapeText(description)) !== description.replace(/\\(\\|N)/g, (escaped) => escaped.toLowerCase()))
+  )
+    return null
   for (const text of [
     calendar.productId,
     calendar.name,

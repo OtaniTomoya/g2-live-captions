@@ -125,3 +125,29 @@ it('never echoes a credential in retained metadata during an edit', () => {
   const raw = source.replace('説明', 'g2cal_' + 'A'.repeat(43))
   expect(updateTodo(raw, value, settings, now)).toBeNull()
 })
+it('accepts case-insensitive names and tokens without changing case-sensitive text', () => {
+  const input = source
+    .replace('SUMMARY:原稿', 'summary:AbC')
+    .replace('STATUS:NEEDS-ACTION', 'status:completed')
+    .replace('DUE;VALUE=DATE', 'due;value=date')
+    .replace('GREGORIAN', 'gregorian')
+    .replaceAll('VTODO', 'vtodo')
+  const expected = { uid: 'sample-1', value: { ...value, title: 'AbC', done: true } }
+  expect(readTodo(input, settings)).toEqual(expected)
+  expect(readTodo(updateTodo(input, expected.value, settings, now)!, settings)).toEqual(expected)
+  expect(readTodo(input.replace('summary:', 'SUMMARY:abc\r\nsummary:'), settings)).toBeNull()
+})
+it('preserves an opaque URN as text across updates', () => {
+  const uid = 'urn:uuid:' + crypto.randomUUID()
+  const raw = source.replace('sample-1', uid)
+  expect(readTodo(raw, settings)).toEqual({ uid, value })
+  expect(updateTodo(raw, value, settings, now)).toContain('UID:' + uid)
+})
+it.each([extra('CLASS:bad value'), source.replace('説明', 'bad\\x')])('rejects malformed metadata %#', (raw) => {
+  expect(readTodo(raw, settings)).toBeNull()
+  expect(updateTodo(raw, value, settings, now)).toBeNull()
+})
+it('preserves escaped description text and a valid class', () => {
+  const raw = extra('CLASS:PRIVATE').replace('説明', '説明\\N次の行\\,続き\\;終')
+  expect(updateTodo(raw, value, settings, now)).toContain('説明\\N次の行\\,続き\\;終')
+})

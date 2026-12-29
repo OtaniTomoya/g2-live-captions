@@ -160,3 +160,9 @@ it('checks list eligibility again before reading a single task', async () => {
   expect(await item.verify()).toBeNull()
   expect(send).toHaveBeenCalledTimes(3)
 })
+it('rejects an identical URN at two distinct member paths', async () => {
+  const { read, send } = setup()
+  const task = source.replace('UID:abc', 'UID:urn:uuid:' + crypto.randomUUID())
+  send.mockResolvedValueOnce(collection()).mockResolvedValueOnce(xml(entry('a', task) + entry('b', task)))
+  expect(await read()).toEqual({ error: 'failed' })
+})
