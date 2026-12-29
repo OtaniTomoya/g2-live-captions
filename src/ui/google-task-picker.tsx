@@ -6,6 +6,7 @@ import { googleTaskLists } from '../google-task-lists'
 import { Hint } from './common'
 import { useData, useEnv } from './env'
 import { TaskInbox } from './google-task-inbox'
+import { TaskOutbox } from './google-task-outbox'
 import { useRecords } from './people'
 import { useExport } from './use-export'
 
@@ -27,6 +28,7 @@ export function GoogleTaskPicker({ account }: { account: string }) {
     true,
   )
   const [open, set] = useState(false)
+  const [outbox, send] = useState<string>()
   const [inbox, receive] = useState<string>()
   const [message, say] = useState('')
   return (
@@ -37,7 +39,9 @@ export function GoogleTaskPicker({ account }: { account: string }) {
       {value && (
         <>
           <Hint>{value.list ? '選択済みです。一覧を取得すると現在のリストを確認できます。' : '未選択です。'}</Hint>
-          {inbox && value.generation === inbox ? (
+          {outbox && value.generation === outbox ? (
+            <TaskOutbox generation={outbox} pending={value.pending} close={() => send(undefined)} />
+          ) : inbox && value.generation === inbox ? (
             <TaskInbox generation={inbox} close={() => receive(undefined)} />
           ) : open ? (
             <Picker
@@ -50,6 +54,18 @@ export function GoogleTaskPicker({ account }: { account: string }) {
             />
           ) : (
             <>
+              {value.generation && (
+                <ion-button
+                  expand="block"
+                  data-testid="tasks-outbox"
+                  onClick={() => {
+                    say('')
+                    send(value.generation)
+                  }}
+                >
+                  {value.pending ? '未確認の送信を調べる' : 'Googleに新規作成'}
+                </ion-button>
+              )}
               {value.generation && (
                 <ion-button
                   expand="block"

@@ -270,3 +270,4 @@ module.
 - §220 src/folder-grants.ts stores per-mode directory grants (Dexie v30), lifecycle captures them at start and verifies copies after local auto-save. See vault, vault-ui and lifecycle-controller tests.
 - §219 src/ui/folder-panel.tsx and src/vault-directory.ts copy new Markdown files on explicit confirmation. See vault and vault-ui tests.
 - §218 src/ui/markdown-panel.tsx reviews selected Markdown files for transactional local import via src/vault.ts. See vault and vault-ui tests.
+- §§244–245 src/google-task-create.ts and src/ui/google-task-outbox.tsx handle confirmed creation, uncertain outcomes and explicit recovery. See test/google-task-{create,outbox}.test.ts.
