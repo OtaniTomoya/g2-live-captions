@@ -146,6 +146,16 @@ function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDep
   const env = useEnv()
   useLayoutEffect(() => env.agenda?.bind(env), [env])
   useLayoutEffect(() => watchReminders(env), [env])
+  useLayoutEffect(
+    () =>
+      env.store.observeDashboard(env.controller, () =>
+        env.overlays.toast(
+          'ダッシュボードを更新できません。Evenアプリでカードを外し、表示許可を確認してください。',
+          'danger',
+        ),
+      ),
+    [env],
+  )
   useTaskVisibility()
   useRetention()
   useChatExpiry()

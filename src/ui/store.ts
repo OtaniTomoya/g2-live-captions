@@ -20,7 +20,9 @@ import {
   todoistRecord,
   validResetId,
 } from '../config'
-import { resetDashboard } from '../dashboard-permission'
+import { publishDashboard } from '../dashboard-data'
+import { readDashboard, resetDashboard, revokeDashboard } from '../dashboard-permission'
+import { bindDashboard, watchDashboard } from '../dashboard-refresh'
 import { DashboardCleanupError, dashboardWarning } from '../dashboard-storage'
 import {
   type AppDB,
@@ -41,11 +43,12 @@ import { sameDestination } from '../github-connection'
 import { googleTaskAccountCurrent, replaceGoogleTaskAccount } from '../google-task-account'
 import { BUILTIN_MODES, type Mode, sameModeLabel } from '../modes'
 import { caldavAccount, todoistAccount } from '../personal-task-account'
-import { caldavOrigin } from '../providers'
+import { caldavOrigin, dashboardOrigin } from '../providers'
 import type { Retention } from '../retention'
 import { REFUSAL } from '../status'
 import { type ChoiceReview, reviewChoice } from '../task-choice'
 import { todoistCurrent } from '../todoist-account'
+import type { AppController } from './controller'
 
 const storageEstimate = z.object({ quota: z.number().positive(), usage: z.number().nonnegative() })
 
@@ -667,6 +670,85 @@ export class AppStore {
     const edit = <T>(fn: () => Promise<T>) => (active() ? fn() : Promise.reject(new ExpiredScreen()))
     return {
       active,
+      observeDashboard: (controller: AppController, warn: () => void) => {
+        const native = this.kv.dashboard
+        const origin = dashboardOrigin()
+        if (!native || !origin || typeof navigator.locks?.request !== 'function') return
+        const get = () => this.data.settings
+        return bindDashboard(
+          controller,
+          get,
+          (fn) => this.subscribe(fn),
+          (signal) =>
+            watchDashboard(
+              this.db,
+              native,
+              origin,
+              get,
+              (settings) => this.vaultSettingsCurrent(settings),
+              signal,
+              warn,
+            ),
+        )
+      },
+      dashboardAvailable: () =>
+        !!this.kv.dashboard && typeof navigator.locks?.request === 'function' && !!dashboardOrigin(),
+      enableDashboard: (
+        expected: string | undefined,
+        origin: string,
+        tasks: boolean,
+        recap: boolean,
+        owned: () => boolean,
+      ) =>
+        edit(async () => {
+          const settings = this.data.settings
+          if (!this.kv.dashboard || settings.privateMode || (!tasks && !recap)) throw Error()
+          const grant = {
+            id: 'current',
+            state: 'active',
+            generation: crypto.randomUUID(),
+            origin,
+            tasks,
+            recap,
+          } as const
+          const current = () =>
+            active() &&
+            owned() &&
+            !this.deletion &&
+            settings === this.data.settings &&
+            origin === dashboardOrigin() &&
+            !document.hidden
+          await publishDashboard(
+            this.db,
+            this.kv.dashboard,
+            settings,
+            grant,
+            current,
+            () => this.vaultSettingsCurrent(settings),
+            { expected },
+          )
+        }),
+      disableDashboard: (generation: string) =>
+        edit(async () => {
+          if (!this.kv.dashboard) throw Error()
+          await revokeDashboard(this.db, this.kv.dashboard, generation)
+        }),
+      refreshDashboard: (generation: string, owned: () => boolean) =>
+        edit(async () => {
+          const settings = this.data.settings
+          const grant = await readDashboard(this.db)
+          if (!this.kv.dashboard || grant?.state !== 'active' || grant.generation !== generation) throw Error()
+          const current = () =>
+            active() &&
+            owned() &&
+            !this.deletion &&
+            settings === this.data.settings &&
+            grant.origin === dashboardOrigin() &&
+            !document.hidden
+          await publishDashboard(this.db, this.kv.dashboard, settings, grant, current, () =>
+            this.vaultSettingsCurrent(settings),
+          )
+        }),
       refreshStorage: async () => {
         if (!active() || document.hidden) return
         const version = ++this.estimateVersion

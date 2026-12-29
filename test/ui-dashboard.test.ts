@@ -1,0 +1,127 @@
+// @vitest-environment happy-dom
+import 'fake-indexeddb/auto'
+import { afterEach, expect, it, vi } from 'vitest'
+import { briefKey } from '../src/dashboard-package'
+import { dashboardStorage } from '../src/dashboard-storage'
+import { DASHBOARD_ORIGINS } from '../src/providers'
+import { $, byText, click, harness, ion, memStore, top } from './helpers/ui'
+
+const site = 'https://dashboard.example.invalid'
+const origins = DASHBOARD_ORIGINS as Set<string>
+afterEach(() => {
+  origins.delete(site)
+  vi.unstubAllGlobals()
+})
+async function setup() {
+  origins.add(site)
+  vi.stubGlobal('origin', 'https://app.example.invalid')
+  const locks = { request: (_name: string, work: () => Promise<void>) => work() } as LockManager
+  vi.stubGlobal(
+    'navigator',
+    Object.create(navigator, { userAgent: { value: navigator.userAgent }, locks: { value: locks } }),
+  )
+  const h = await harness()
+  const local = memStore()
+  h.kv.dashboard = dashboardStorage(local, local, local, locks)
+  h.env.nav.selectTab('settings')
+  await vi.waitFor(() => expect($('[data-testid="nav-dashboard"]')).toBeTruthy())
+  await click($('[data-testid="nav-dashboard"]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('オフ'))
+  await ion(byText('やること', 'ion-toggle'), 'ionChange', { checked: true })
+  return { ...h, local }
+}
+it('requires confirmation for local tasks and erases on disable', async () => {
+  const h = await setup()
+  h.overlays.confirmAnswers.push(false)
+  await click(byText('表示内容を確認して許可'))
+  expect(h.overlays.confirmMessages.at(-1)).toContain(site)
+  expect(await h.db.dashboard.count()).toBe(0)
+  await click(byText('表示内容を確認して許可'))
+  await vi.waitFor(() => expect(top().textContent).toContain('オン'))
+  expect(h.local.data[briefKey]).toContain('やること')
+  expect(h.local.data[briefKey]).not.toContain('要約')
+  await h.db.tasks.add({
+    id: 'test',
+    title: '準備する',
+    createdAt: Date.now(),
+    category: '個人',
+    status: 'open',
+    urgent: false,
+    due: null,
+    revision: 1,
+  })
+  await click(byText('今すぐ更新'))
+  await vi.waitFor(() => expect(h.local.data[briefKey]).toContain('準備する'))
+  await vi.waitFor(() => expect(byText('解除して端末の表示内容を消去').hasAttribute('disabled')).toBe(false))
+  await click(byText('解除して端末の表示内容を消去'))
+  await vi.waitFor(() => expect(top().textContent).toContain('オフ'))
+  expect(h.local.data[briefKey]).toBe('')
+})
+it.each(['hide', 'leave'])('discards approval after %s', async (event) => {
+  const h = await setup()
+  vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(async () => {
+    if (event === 'hide') window.dispatchEvent(new Event('pagehide'))
+    else h.env.nav.selectTab('today')
+    return true
+  })
+  await click(byText('表示内容を確認して許可'))
+  expect(await h.db.dashboard.count()).toBe(0)
+  expect(h.local.data[briefKey]).toBeUndefined()
+})
+
+it('restarts after page return and cleans up the subscription', async () => {
+  const h = await setup()
+  await click(byText('表示内容を確認して許可'))
+  await vi.waitFor(() => expect(top().textContent).toContain('オン'))
+  const warn = vi.fn()
+  const stop = h.env.store.observeDashboard(h.controller, warn)
+  try {
+    await vi.waitFor(() => expect(h.local.data[briefKey]).toContain('0件'))
+    window.dispatchEvent(new Event('pagehide'))
+    await h.db.tasks.add({
+      id: 'test',
+      title: '準備する',
+      createdAt: Date.now(),
+      category: '個人',
+      status: 'open',
+      urgent: false,
+      due: null,
+      revision: 1,
+    })
+    window.dispatchEvent(new Event('pageshow'))
+    await vi.waitFor(() => expect(h.local.data[briefKey]).toContain('準備する'))
+    await h.db.tasks.update('test', { title: '確認する' })
+    await vi.waitFor(() => expect(h.local.data[briefKey]).toContain('確認する'))
+    expect(warn).not.toHaveBeenCalled()
+  } finally {
+    stop?.()
+  }
+})
+
+import { bindDashboard } from '../src/dashboard-refresh'
+
+it('does not restart on unrelated settings notifications between pagehide and pageshow', async () => {
+  const h = await setup()
+  const start = vi.fn()
+  let notify = () => {}
+  const stop = bindDashboard(
+    h.controller,
+    () => h.store.get().settings,
+    (fn) => {
+      notify = fn
+      return () => {}
+    },
+    start,
+  )
+  try {
+    expect(start).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new Event('pagehide'))
+    notify()
+    expect(start).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new Event('pageshow'))
+    expect(start).toHaveBeenCalledTimes(2)
+  } finally {
+    stop()
+  }
+  notify = () => {}
+})

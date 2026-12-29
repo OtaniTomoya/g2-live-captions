@@ -12,7 +12,7 @@ import {
 import { DashboardCleanupError } from '../dashboard-storage'
 import { type UsageRow, watchDailyUsage } from '../db'
 import { abortable } from '../llm/client'
-import { archiveOrigin, backupOrigin, caldavOrigin, WHITELIST } from '../providers'
+import { archiveOrigin, backupOrigin, caldavOrigin, dashboardSite, WHITELIST } from '../providers'
 import { searchCount, searchNames } from '../search'
 import { REFUSAL } from '../status'
 import { AgentsPage } from './agents'
@@ -20,6 +20,7 @@ import { AudioSettings } from './audio-archive'
 import { BackupManager } from './backup-manager'
 import { CalendarPage } from './calendar'
 import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
+import { DashboardSettings } from './dashboard-settings'
 import { errorText, useController, useData, useEnv } from './env'
 import { fmtEstimate, fmtTime } from './format'
 import { BookmarkSettings, HindsightSettings } from './hindsight-settings'
@@ -243,6 +244,11 @@ export function SettingsPage() {
         <ion-item button={true} detail={true} onClick={go(<AudioSettings />)}>
           <ion-label>保存した音声</ion-label>
         </ion-item>
+        {dashboardSite() && (
+          <ion-item button={true} detail={true} onClick={go(<DashboardSettings />)} data-testid="nav-dashboard">
+            <ion-label>ダッシュボード</ion-label>
+          </ion-item>
+        )}
         <ion-item button={true} detail={true} onClick={go(<VaultPage />)} data-testid="nav-vault">
           <ion-label>Obsidian 保管庫</ion-label>
         </ion-item>

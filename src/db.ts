@@ -283,6 +283,7 @@ export class AppDB extends Dexie {
     this.version(33).stores({ obsEpoch: 'id', obsGrants: 'mode' })
     this.version(35).stores({ googleTasksEpoch: 'id' })
     this.version(36).stores({ todoistEpoch: 'id' })
+    this.version(39).stores({ recaps: 'sessionId,at' })
     this.version(38).stores({ dashboard: 'id' })
     this.version(37).stores({ caldavEpoch: 'id' })
     this.version(34).stores({
