@@ -5,11 +5,12 @@ import { googleTaskItems, type Item } from '../google-task-items'
 import { googleListName } from '../google-task-lists'
 import { taskReader } from '../google-task-read'
 import type { Selection } from '../task-links'
-import { compareLinkedTask, taskObservation } from '../task-sync'
+import { compareLinkedTask, taskObservation, validSharedTask } from '../task-sync'
 import { compareTasks, type TaskRow } from '../tasks'
 import { Hint } from './common'
 import { useData, useEnv } from './env'
 import { Summary } from './google-task-inbox'
+import { useRecords } from './people'
 import { useExport } from './use-export'
 
 type Page = Exclude<Awaited<ReturnType<ReturnType<typeof googleTaskItems>['load']>>, { error: string }>
@@ -19,6 +20,7 @@ type Batch = {
   target: Selection
   options: Option[]
   next?: Page['next']
+  unsupported?: number
   incomplete?: boolean
   offset: number
 }
@@ -45,6 +47,21 @@ export function TaskOutbox({
   const [message, say] = useState('')
   const running = useRef(false)
   const client = googleTasksClient(store)
+  const local = useRecords(
+    async () => {
+      const target = await db.taskSelections.get('google')
+      if (!target?.pending || target.generation !== generation) return null
+      const { id, local, revision } = target.pending
+      const row = await db.tasks.get(local)
+      const value = taskObservation(row)
+      if (!row || row.revision !== revision || typeof value === 'string' || !validSharedTask(value, settings))
+        return { id }
+      return { id, row }
+    },
+    undefined,
+    true,
+  )
+  const current = pending && local.value?.id === pending ? local.value : undefined
   const verify = async () =>
     active() &&
     !settings.privateMode &&
@@ -139,8 +156,10 @@ export function TaskOutbox({
       )
       .map((item) => ({ row, item }))
     await selection()
-    if (!live()) throw Error()
+    const latest = await db.tasks.get(row.id)
+    if (!live() || latest?.revision !== row.revision) throw Error()
     set({
+      unsupported: page.unsupported,
       target,
       title,
       options,
@@ -193,7 +212,7 @@ export function TaskOutbox({
       say('記録を解除しました。再送前にGoogleで確認してください。')
     }
   }
-  const shown = batch?.target.pending?.id === pending ? batch : undefined
+  const shown = batch?.target.pending?.id === pending && (!pending || current?.row) ? batch : undefined
   const selected = choice === undefined ? undefined : shown?.options[choice]
   return (
     <div ref={anchor}>
@@ -202,6 +221,22 @@ export function TaskOutbox({
           ? '送信結果が未確認です。別の画面で送信中の場合は完了を待ってください。自動で再送しません。'
           : '未連携のタスクを1件ずつ送信します。分類と優先度は送りません。'}
       </Hint>
+      {pending && local.notice}
+      {current &&
+        (current.row ? (
+          <>
+            <Hint>未確認の送信内容</Hint>
+            <ion-item>
+              <Summary value={taskObservation(current.row)} />
+            </ion-item>
+            <Hint>
+              端末のみ　{current.row.category}
+              {current.row.urgent ? '・優先' : '・通常'}
+            </Hint>
+          </>
+        ) : (
+          <Hint>端末のタスクが変更、削除されたか、表示できません。Googleで結果を確認してください。</Hint>
+        ))}
       <ion-button disabled={busy} data-testid="out-load" onClick={() => run(() => load())}>
         {pending ? '一致する候補を探す' : '送信先とタスクを確認'}
       </ion-button>
@@ -217,6 +252,9 @@ export function TaskOutbox({
               送信先　<bdi style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{shown.title}</bdi>
             </ion-label>
           </ion-item>
+          {!!shown.unsupported && (
+            <Hint>読み取れない項目が{shown.unsupported}件あります。Googleで確認してください。</Hint>
+          )}
           {selected ? (
             <>
               <Hint>
