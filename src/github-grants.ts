@@ -95,8 +95,8 @@ function permissions(service: 'github' | 'webdav' | 'obsidian') {
 
   async function captureGithub(db: AppDB, mode: Mode, settings: Settings, started: number) {
     const grant = await db[grants].get(mode.id)
-    if (!grant || grant.grantedAt >= started || !(await eligibleGithub(grant, mode, settings))) return
-    return grant
+    if (!grant || !(await eligibleGithub(grant, mode, settings))) return
+    return grant.grantedAt >= started ? null : grant
   }
   async function stillAuthorized(db: AppDB, grant: GithubGrant, owner: VaultOwner) {
     if (!owner.active() || grant.target !== (await targetId(owner.settings))) return false

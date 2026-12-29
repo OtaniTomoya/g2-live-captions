@@ -15628,6 +15628,8 @@ it.each([
   'dual',
   'dualDenied',
   'dualConflict',
+  'clock',
+  'readFailed',
 ] as const)('§232 Obsidian automatic delivery %s', async (kind) => {
   const origin = 'https://notes.example.org'
   const dav = 'https://dav.example.org'
@@ -15657,6 +15659,8 @@ it.each([
     const owner = { settings, active: () => true }
     await env.db.modes.put(mode)
     if (kind !== 'late') await authorizeObsidian(env.db, mode, undefined, owner)
+    if (kind === 'clock') await env.db.obsGrants.update(mode.id, { grantedAt: Date.now() + 3600000 })
+    if (kind === 'readFailed') vi.spyOn(env.db.obsGrants, 'get').mockRejectedValueOnce(Error())
     const dual = kind.startsWith('dual')
     if (dual) await authorizeDav(env.db, mode, undefined, owner)
     await advance(10)

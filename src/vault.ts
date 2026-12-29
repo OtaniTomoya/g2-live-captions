@@ -218,7 +218,7 @@ export async function saveEndedVault(
   id: string,
   grant: NonNullable<ReturnType<typeof vaultGrant>>,
   owner: VaultOwner,
-  // null means authorization could not be verified. Keep the outcome unconfirmed.
+  // A null remote callback means no request can be dispatched.
   folder?: ((note: VaultNote | undefined) => Promise<void>) | null,
   github?: ((note: VaultNote | undefined) => Promise<void>) | null,
   dav?: ((note: VaultNote | undefined) => Promise<void>) | null,
@@ -243,9 +243,11 @@ export async function saveEndedVault(
       created = await db.vault.where('sessionId').equals(id).first()
     await db.sessions.update(id, {
       vaultOutcome: result,
-      ...(obs !== undefined ? { obsOutcome: 'unconfirmed' as const } : {}),
-      ...(dav !== undefined ? { davOutcome: 'unconfirmed' as const } : {}),
-      ...(github !== undefined ? { githubOutcome: 'unconfirmed' as const } : {}),
+      ...(obs !== undefined ? { obsOutcome: obs === null ? ('skipped' as const) : ('unconfirmed' as const) } : {}),
+      ...(dav !== undefined ? { davOutcome: dav === null ? ('skipped' as const) : ('unconfirmed' as const) } : {}),
+      ...(github !== undefined
+        ? { githubOutcome: github === null ? ('skipped' as const) : ('unconfirmed' as const) }
+        : {}),
       ...(folder !== undefined ? { folderOutcome: 'unconfirmed' as const } : {}),
     })
     if (result === 'saved' && !allowed(owner)) throw Error()
