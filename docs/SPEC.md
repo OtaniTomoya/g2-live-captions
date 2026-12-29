@@ -2358,3 +2358,4 @@ After a successful End, offer one better mode on Home for the most recently save
 - Once a permitted refresh starts, leaving settings alone does not cancel it. Stop on host suspension. A view whose settings no longer match storage cannot revoke another view’s active permission.
 - Warn on stale settings that even deleted items may remain visible. Advise removing the card and reopening the app.
 - On foreground entry retry pending cleanup once, rechecking the pending state and generation under the lock so an initial publication that has just committed is preserved. Manual revocation checks the persisted settings inside that lock.
+- A manual cleanup retry must still be pending when it obtains the lock. Startup recovery of a pending generation that became active must also check the destination, including when switching to a build without a widget.

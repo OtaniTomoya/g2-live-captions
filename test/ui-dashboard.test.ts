@@ -161,7 +161,7 @@ it('checks persisted settings inside the lock before manual revocation', async (
     h.kv.data[SETTINGS_STORAGE_KEY] = JSON.stringify({ ...h.store.get().settings, debugLog: true })
     return (work as () => Promise<void>)()
   })
-  await expect(h.env.store.disableDashboard(grant.generation)).rejects.toThrow()
+  await expect(h.env.store.disableDashboard(grant.generation, 'active')).rejects.toThrow()
   expect(lock).toHaveBeenCalled()
   expect(await h.db.dashboard.get('current')).toEqual(grant)
   expect(h.local.data[briefKey]).toContain('やること')
@@ -180,4 +180,21 @@ it('retries pending native cleanup once on foreground return', async () => {
   } finally {
     stop?.()
   }
+})
+it('manual cleanup cannot revoke a publication that has just committed', async () => {
+  const h = await setup()
+  const generation = crypto.randomUUID()
+  await h.db.dashboard.put({ id: 'current', state: 'pending', generation })
+  await vi.waitFor(() => expect(top().textContent).toContain('消去待ち'))
+  vi.spyOn(navigator.locks, 'request').mockImplementationOnce(async (_name, work) => {
+    await h.db.dashboard.put({ id: 'current', state: 'active', origin: site, generation, tasks: true, recap: false })
+    h.local.data[briefKey] = '更新済み'
+    return (work as () => Promise<void>)()
+  })
+  const disable = vi.spyOn(h.env.store, 'disableDashboard')
+  await click(byText('消去を再試行'))
+  expect(disable).toHaveBeenCalledTimes(1)
+  await expect(disable.mock.results[0]?.value).rejects.toThrow()
+  expect((await h.db.dashboard.get('current'))?.state).toBe('active')
+  expect(h.local.data[briefKey]).toBe('更新済み')
 })

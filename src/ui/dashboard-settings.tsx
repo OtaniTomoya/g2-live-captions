@@ -75,7 +75,7 @@ export function DashboardSettings() {
         })
         if (!ok || !current()) return
         await store.enableDashboard(value?.generation, origin, tasks, recap, current)
-      } else if (value && value.state !== 'off') await store.disableDashboard(value.generation)
+      } else if (value && value.state !== 'off') await store.disableDashboard(value.generation, value.state)
       if (current())
         overlays.toast(
           enable === 'refresh'

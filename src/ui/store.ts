@@ -728,7 +728,7 @@ export class AppStore {
             { expected },
           )
         }),
-      disableDashboard: (generation: string) =>
+      disableDashboard: (generation: string, expected: 'pending' | 'active') =>
         edit(async () => {
           if (!this.kv.dashboard) throw Error()
           const settings = this.data.settings
@@ -736,7 +736,11 @@ export class AppStore {
             this.db,
             this.kv.dashboard,
             generation,
-            async () => active() && (await this.vaultSettingsCurrent(settings)) && active(),
+            async () =>
+              active() &&
+              (await readDashboard(this.db))?.state === expected &&
+              (await this.vaultSettingsCurrent(settings)) &&
+              active(),
           )
         }),
       refreshDashboard: (generation: string, owned: () => boolean) =>

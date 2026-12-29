@@ -203,3 +203,23 @@ it('preserves an initial publication that commits before recovery obtains the lo
   expect(await readDashboard(db)).toEqual(first)
   expect(writes).toBe(0)
 })
+it('rechecks the destination on a general build when a pending publication commits', async () => {
+  const first = await grant()
+  await db.dashboard.put({ id: 'current', state: 'pending', generation: first.generation })
+  const values = new Map<string, string>()
+  const kv = {
+    get: async (k: string) => values.get(k) ?? '',
+    set: async (k: string, v: string) => {
+      values.set(k, v)
+      return true
+    },
+  }
+  const store = dashboardStorage(kv, kv, kv, {
+    request: async (_name: string, work: () => Promise<void>) => {
+      await db.dashboard.put(first)
+      await work()
+    },
+  } as LockManager)
+  await recoverDashboard(db, store, undefined)
+  expect((await readDashboard(db))?.state).toBe('off')
+})
