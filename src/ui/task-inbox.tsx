@@ -301,7 +301,7 @@ export function TaskInbox({
           {preview.detail && (
             <Hint>
               {preview.detail.category}　{preview.detail.urgent ? '緊急' : '通常'}　
-              {preview.detail.minute ? '議事録から登録' : '個別に登録'}
+              {preview.detail.minute ? '議事録から登録' : preview.detail.imported ? '外部から取り込み' : '個別に登録'}
               <br />
               登録日時　{new Date(preview.detail.createdAt).toLocaleString('ja-JP')}
             </Hint>

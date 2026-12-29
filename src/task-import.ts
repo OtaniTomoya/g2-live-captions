@@ -41,6 +41,7 @@ async function check(db: AppDB, selection: Selection) {
     saved.account !== selection.account ||
     saved.list !== selection.list ||
     saved.generation !== selection.generation ||
+    (selection.service === 'caldav' && saved.importStamp !== selection.importStamp) ||
     (await db.deletion.count()) ||
     !(await (selection.service === 'caldav'
       ? caldavAccount.current
@@ -119,7 +120,13 @@ export async function reviewImport(owner: Owner, chosen: Selection, observation:
   const preview = {
     local: row ? taskObservation(row) : null,
     detail: row
-      ? { category: row.category, urgent: row.urgent, createdAt: row.createdAt, minute: row.minuteId !== undefined }
+      ? {
+          category: row.category,
+          urgent: row.urgent,
+          createdAt: row.createdAt,
+          minute: row.minuteId !== undefined,
+          imported: row.imported,
+        }
       : null,
     incoming: structuredClone(item.value),
     scheduled: item.scheduled,

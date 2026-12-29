@@ -66,6 +66,7 @@ it('creates, completes and reopens one approved CalDAV task', async () => {
   expect(original).toMatchObject({ title: '確認', status: 'open', category: '個人', imported: true })
   const done = source.replace('SUMMARY:確認', 'SUMMARY:改訂\r\nSTATUS:COMPLETED')
   await preview(done)
+  expect(top().textContent).toContain('外部から取り込み')
   await approve(done)
   expect(await db.tasks.get(original.id)).toMatchObject({ status: 'done', title: '改訂' })
   await preview()
@@ -189,4 +190,34 @@ it('treats an empty collection as no observations, never as a removal', async ()
   await vi.waitFor(() => expect(top().textContent).toContain('表示は0件、対象外は0件'))
   expect(await db.tasks.count()).toBe(1)
   expect(await db.taskLinks.toArray()).toEqual(before)
+})
+it('rejects a linked import if another import rotates the selection stamp after the final GET', async () => {
+  const {
+    db,
+    preview,
+    approve,
+    send,
+    env: { store },
+  } = await open()
+  await preview()
+  await approve()
+  const before = await db.taskLinks.toArray()
+  const changed = source.replace('SUMMARY:確認', 'SUMMARY:別版')
+  await preview(changed)
+  const verify = store.verifyCaldav
+  let rotated = false
+  vi.spyOn(store, 'verifyCaldav').mockImplementation(async (settings, review) => {
+    const ok = await verify(settings, review)
+    if (ok && !review && send.mock.calls.length === 8 && !rotated) {
+      rotated = true
+      await db.taskSelections.update('caldav', { importStamp: crypto.randomUUID() })
+    }
+    return ok
+  })
+  send.mockResolvedValueOnce(collection()).mockResolvedValueOnce(body(changed))
+  await click(byId('tasks-apply'))
+  await vi.waitFor(() => expect(top().textContent).toContain('反映できませんでした'))
+  expect(rotated).toBe(true)
+  expect(await db.taskLinks.toArray()).toEqual(before)
+  expect((await db.tasks.toArray())[0]?.title).toBe('確認')
 })
