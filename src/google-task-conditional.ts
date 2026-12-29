@@ -74,7 +74,9 @@ export function googleConditional(source: Source, list: string, remote: string, 
       if (!unused || (!affectsChildren && body === undefined)) throw 'changed'
       unused = false
       check()
-      return conditional(path, match, body)
+      if (body === undefined) return conditional(path, match)
+      url.searchParams.set('fields', googleFields)
+      return conditional(url.href, match, body)
     }
   }
   return { prepare }

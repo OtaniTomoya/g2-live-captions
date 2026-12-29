@@ -276,13 +276,19 @@ export function TaskChanges({ generation, close }: { generation: string; close: 
                         <Summary value={write.result} />
                       </ion-item>
                     )}
-                    <ion-button
-                      data-testid={'linked-recover-' + index}
-                      disabled={busy}
-                      onClick={() => run(() => recover(pair, false))}
-                    >
-                      結果を確認
-                    </ion-button>
+                    {write.revision !== pair.row.revision ? (
+                      <Hint>
+                        送信後に端末で編集したため、結果を反映できません。Google側の状態を確認し、未確認の記録を解除してから「Googleと比較」を押してください。
+                      </Hint>
+                    ) : (
+                      <ion-button
+                        data-testid={'linked-recover-' + index}
+                        disabled={busy}
+                        onClick={() => run(() => recover(pair, false))}
+                      >
+                        結果を確認
+                      </ion-button>
+                    )}
                     <ion-button
                       data-testid={'linked-abandon-' + index}
                       color="danger"

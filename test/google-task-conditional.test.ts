@@ -27,6 +27,9 @@ it('changes only the selected fields and never replays', async () => {
   const apply = await prepare(version, shared, false)
   const body = googleTaskBody({ title: '返却', due: null })
   await apply(body)
+  expect(new URL(String(send.mock.calls[1]?.[0])).searchParams.get('fields')).toBe(
+    'id,kind,etag,title,status,due,deadline,deleted,assignmentInfo',
+  )
   expect(JSON.parse(body)).toEqual({ title: '返却', deadline: null })
   expect(send.mock.calls[1]?.[1]).toMatchObject({ method: 'PATCH', body, headers: { 'If-Match': task.etag } })
   await expect(apply(body)).rejects.toBe('changed')
