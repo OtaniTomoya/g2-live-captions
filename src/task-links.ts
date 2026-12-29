@@ -1,12 +1,17 @@
+import Dexie from 'dexie'
 import { z } from 'zod'
 import type { Settings } from './config'
 import type { AppDB } from './db'
+import { SECRET_FORMATS } from './secret-formats'
 import { applyIncomingTask } from './task-apply'
 import { compareLinkedTask, proposeNewTask, type SharedTask, taskObservation } from './task-sync'
 import { TaskExpired, type TaskRow } from './tasks'
 
 const serviceSchema = z.enum(['google', 'todoist', 'caldav'])
-const opaque = z.string().regex(/^[A-Za-z0-9_-]{1,512}$/)
+const opaque = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{1,512}$/)
+  .refine((value) => !SECRET_FORMATS.some((format) => value.search(format) >= 0))
 const target = z.strictObject({ account: opaque, list: opaque })
 type Service = z.infer<typeof serviceSchema>
 export type Selection = z.infer<typeof target> & {
@@ -141,7 +146,17 @@ async function outgoing(db: AppDB, local: string, revision: number, owner: Owner
   if (plan.kind !== 'createRemote') throw new TaskExpired()
   return plan.value
 }
+// Only three services. Invalidate previews on the other lists too, including
+// those opened while a now-abandoned creation was still pending.
+async function expireOtherPreviews(db: AppDB, service: Service) {
+  await db.taskSelections
+    .filter((row) => row.service !== service)
+    .modify((row) => {
+      row.importStamp = crypto.randomUUID()
+    })
+}
 export async function reserveTaskCreation(db: AppDB, target: Selection, expected: TaskRow, owner: Owner) {
+  if (Dexie.currentTransaction) throw new TaskExpired()
   const selection = structuredClone(target)
   const { id: local, revision } = expected
   const reviewed = taskObservation(expected)
@@ -158,15 +173,18 @@ export async function reserveTaskCreation(db: AppDB, target: Selection, expected
     if (compareLinkedTask(reviewed, value, undefined, owner.settings).kind !== 'same') throw new TaskExpired()
     const pending = { local, revision, id: crypto.randomUUID() }
     available(owner)
+    await expireOtherPreviews(db, saved.service)
     await db.taskSelections.put({ ...saved, pending, importStamp: crypto.randomUUID() })
     available(owner)
     let unused = true
     return {
       id: pending.id,
       take: async () => {
-        if (!unused) throw new TaskExpired()
+        if (Dexie.currentTransaction || !unused) throw new TaskExpired()
         unused = false
-        return taskForDispatch(db, selection, pending.id, owner)
+        const payload = await taskForDispatch(db, selection, pending.id, owner)
+        available(owner)
+        return payload
       },
     }
   })
@@ -205,6 +223,7 @@ export async function resolveTaskCreation(
         stamp: crypto.randomUUID(),
       })
     }
+    await expireOtherPreviews(db, saved.service)
     await db.taskSelections.put({ ...saved, importStamp: crypto.randomUUID() })
     available(owner)
   })
@@ -264,6 +283,7 @@ async function verifyLinked(db: AppDB, approval: Approval, owner: Owner, attempt
 }
 
 export async function reserveLinkedWrite(db: AppDB, review: Approval, owner: Owner) {
+  if (Dexie.currentTransaction) throw new TaskExpired()
   const approval = structuredClone(review)
   const tables = [db.taskSelections, db.taskLinks, db.tasks, db.deletion]
   const write: LinkedWrite = {
@@ -281,7 +301,7 @@ export async function reserveLinkedWrite(db: AppDB, review: Approval, owner: Own
   return {
     id: write.id,
     take: async () => {
-      if (!unused) throw new TaskExpired()
+      if (Dexie.currentTransaction || !unused) throw new TaskExpired()
       unused = false
       await db.transaction('r', tables, () => verifyLinked(db, approval, owner, write.id))
       available(owner)

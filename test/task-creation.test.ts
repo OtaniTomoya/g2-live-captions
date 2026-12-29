@@ -91,3 +91,49 @@ it('serializes simultaneous creates across services and database handles', async
     second.close()
   }
 })
+
+import Dexie from 'dexie'
+
+it('expires other list previews even after abandoning an unknown creation', async () => {
+  const other = (await selectTaskList(db, 'todoist', undefined, target, active))!
+  const attempt = await reserve()
+  await attempt.take()
+  await resolveTaskCreation(db, selection, attempt.id, 'abandon', owner)
+  await expect(reserveTaskCreation(db, other, row, owner)).rejects.toThrow(TaskExpired)
+})
+it('rechecks screen lifetime after the read transaction completes', async () => {
+  let closed = false
+  const attempt = await reserveTaskCreation(db, selection, row, {
+    settings,
+    active: () => {
+      const tx = Dexie.currentTransaction
+      if (tx?.mode === 'readonly')
+        tx.on('complete', () => {
+          closed = true
+        })
+      return !closed
+    },
+  })
+  await expect(attempt.take()).rejects.toThrow(TaskExpired)
+  expect(closed).toBe(true)
+})
+it('requires a committed reservation outside an enclosing transaction', async () => {
+  await expect(db.transaction('rw', db.tables, () => reserve())).rejects.toThrow(TaskExpired)
+  const attempt = await reserve()
+  await expect(db.transaction('rw', db.tables, () => attempt.take())).rejects.toThrow(TaskExpired)
+})
+it.each(['account', 'list', 'remote', 'version'])('rejects a credential in %s', async (key) => {
+  const secret = 'g2dav_' + 'x'.repeat(43)
+  if (key === 'account' || key === 'list') {
+    await expect(async () =>
+      selectTaskList(db, 'google', selection.generation, { ...target, [key]: secret }, active),
+    ).rejects.toThrow()
+    expect(await db.taskSelections.get('google')).toEqual(selection)
+  } else {
+    const attempt = await reserve()
+    await expect(resolveTaskCreation(db, selection, attempt.id, { ...result, [key]: secret }, owner)).rejects.toThrow(
+      TaskExpired,
+    )
+    expect(await db.taskLinks.count()).toBe(0)
+  }
+})

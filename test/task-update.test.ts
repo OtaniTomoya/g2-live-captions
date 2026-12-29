@@ -39,6 +39,15 @@ describe('linked operation', () => {
   async function complete() {
     await changeTask(db, (await db.tasks.get(local))!, 'done', active)
   }
+  it('refuses linked reservations and dispatch inside an enclosing transaction', async () => {
+    await complete()
+    const action = await review(updated)
+    await expect(db.transaction('rw', db.tables, () => reserveLinkedWrite(db, action, owner))).rejects.toThrow(
+      TaskExpired,
+    )
+    const attempt = await reserveLinkedWrite(db, action, owner)
+    await expect(db.transaction('rw', db.tables, () => attempt.take())).rejects.toThrow(TaskExpired)
+  })
   it('only patches local edits and adopts the other edits on verified success', async () => {
     await complete()
     const title = '配布資料'
