@@ -69,76 +69,85 @@ async function preview() {
   expect(top().textContent).not.toMatch(/2028-02-15|非公開の説明|Google/)
   return { ...h, send, respond }
 }
-it.each(['approve', 'cancel', 'changed', 'restored', 'edited', 'background', 'private', 'disconnect', 'legacy'])(
-  'only removes a verified linked local task on %s',
-  async (reason) => {
-    const { db, send, respond, overlays } = await preview()
-    const date = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-01T00:00:00Z'))
-    respond(task)
-    await click(byId('tasks-apply'))
-    await vi.waitFor(() => expect(top().textContent).toContain('端末に反映しました'))
-    const [link] = await db.taskLinks.toArray()
-    if (reason === 'legacy') await db.taskLinks.update(link!.local, { version: 'a'.repeat(64) })
-    await click(byText('閉じる', 'ion-button'))
-    await ready('tasks-removal')
-    await click(byId('tasks-removal'))
-    await ready('check-removal-0')
-    expect(send).toHaveBeenCalledTimes(6)
-    const reply = (id: number, restored = false) => {
-      for (const data of [
-        project,
-        {
-          results: [
-            {
-              id,
-              object_type: 'item',
-              object_id: 'one',
-              parent_project_id: 'work',
-              event_type: 'deleted',
-              event_date: '2026-12-30T00:00:00Z',
-              extra_data: { content: '非公開の情報' },
-            },
-          ],
-          next_cursor: null,
-        },
-        project,
-        project,
-        { results: restored ? [task] : [], next_cursor: null },
-        project,
-      ])
-        send.mockResolvedValueOnce(Response.json(data))
-    }
-    send.mockResolvedValueOnce(Response.json(project))
-    reply(21)
-    await click(byId('check-removal-0'))
-    if (reason === 'legacy') {
-      await vi.waitFor(() => expect(top().textContent).toContain('削除を確認できません'))
-      expect(await db.tasks.count()).toBe(1)
-      return
-    }
-    await ready('remove-local')
-    expect(top().textContent).toContain('削除日時')
-    expect(top().textContent).toContain('返却')
-    expect(top().textContent).not.toContain('非公開の情報')
-    const prompt = vi.spyOn(overlays, 'confirm').mockImplementationOnce(async () => {
-      if (reason === 'cancel') return false
-      if (reason === 'background') window.dispatchEvent(new Event('pagehide'))
-      if (reason === 'private') await db.tasks.update(link!.local, { revision: 2, urgent: true })
-      if (reason === 'edited') await db.tasks.update(link!.local, { revision: 2, title: '変更後' })
-      if (reason === 'disconnect') await db.todoistEpoch.put({ id: 'current', revision: null })
-      return true
-    })
-    reply(reason === 'changed' ? 22 : 21, reason === 'restored')
-    await click(byId('remove-local'))
-    await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1))
-    expect(prompt.mock.calls[0]![0].destructive).toBe(true)
-    if (reason === 'approve') await vi.waitFor(() => expect(top().textContent).toContain('端末から削除しました'))
-    else if (['changed', 'restored', 'edited', 'private'].includes(reason))
-      await vi.waitFor(() => expect(top().textContent).toContain('削除を確認できません'))
-    await settle()
-    expect(await db.taskLinks.count()).toBe(reason === 'approve' ? 0 : 1)
-    expect(await db.tasks.count()).toBe(reason === 'approve' ? 0 : 1)
-    expect(send.mock.calls.every(([, options]) => options?.method === 'GET')).toBe(true)
-    date.mockRestore()
-  },
-)
+it.each([
+  'approve',
+  'cancel',
+  'changed',
+  'restored',
+  'edited',
+  'background',
+  'private',
+  'disconnect',
+  'rename',
+  'lateRename',
+  'legacy',
+])('only removes a verified linked local task on %s', async (reason) => {
+  const { db, send, respond, overlays } = await preview()
+  const date = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-01T00:00:00Z'))
+  respond(task)
+  await click(byId('tasks-apply'))
+  await vi.waitFor(() => expect(top().textContent).toContain('端末に反映しました'))
+  const [link] = await db.taskLinks.toArray()
+  if (reason === 'legacy') await db.taskLinks.update(link!.local, { version: 'a'.repeat(64) })
+  await click(byText('閉じる', 'ion-button'))
+  await ready('tasks-removal')
+  await click(byId('tasks-removal'))
+  await ready('check-removal-0')
+  expect(send).toHaveBeenCalledTimes(6)
+  const reply = (id: number, restored = false, renamed = false) => {
+    for (const data of [
+      project,
+      {
+        results: [
+          {
+            id,
+            object_type: 'item',
+            object_id: 'one',
+            parent_project_id: 'work',
+            event_type: 'deleted',
+            event_date: '2026-12-30T00:00:00Z',
+            extra_data: { content: '非公開の情報' },
+          },
+        ],
+        next_cursor: null,
+      },
+      reason === 'rename' || renamed ? { ...project, name: '変更後' } : project,
+      project,
+      { results: restored ? [task] : [], next_cursor: null },
+      project,
+    ])
+      send.mockResolvedValueOnce(Response.json(data))
+  }
+  send.mockResolvedValueOnce(Response.json(project))
+  reply(21)
+  await click(byId('check-removal-0'))
+  if (reason === 'legacy' || reason === 'rename') {
+    await vi.waitFor(() => expect(top().textContent).toContain('削除を確認できません'))
+    expect(await db.tasks.count()).toBe(1)
+    return
+  }
+  await ready('remove-local')
+  expect(top().textContent).toContain('削除日時')
+  expect(top().textContent).toContain('返却')
+  expect(top().textContent).not.toContain('非公開の情報')
+  const prompt = vi.spyOn(overlays, 'confirm').mockImplementationOnce(async () => {
+    if (reason === 'cancel') return false
+    if (reason === 'background') window.dispatchEvent(new Event('pagehide'))
+    if (reason === 'private') await db.tasks.update(link!.local, { revision: 2, urgent: true })
+    if (reason === 'edited') await db.tasks.update(link!.local, { revision: 2, title: '変更後' })
+    if (reason === 'disconnect') await db.todoistEpoch.put({ id: 'current', revision: null })
+    return true
+  })
+  reply(reason === 'changed' ? 22 : 21, reason === 'restored', reason === 'lateRename')
+  await click(byId('remove-local'))
+  await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1))
+  expect(prompt.mock.calls[0]![0].destructive).toBe(true)
+  if (reason === 'approve') await vi.waitFor(() => expect(top().textContent).toContain('端末から削除しました'))
+  else if (['changed', 'restored', 'edited', 'private', 'lateRename'].includes(reason))
+    await vi.waitFor(() => expect(top().textContent).toContain('削除を確認できません'))
+  await settle()
+  expect(await db.taskLinks.count()).toBe(reason === 'approve' ? 0 : 1)
+  expect(await db.tasks.count()).toBe(reason === 'approve' ? 0 : 1)
+  expect(send.mock.calls.every(([, options]) => options?.method === 'GET')).toBe(true)
+  date.mockRestore()
+})

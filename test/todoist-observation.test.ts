@@ -360,7 +360,7 @@ it.each(['same', 'different', 'reappeared', 'shared', 'unavailable', 'incomplete
   async (reason) => {
     const { send, page, deletion } = setup()
     const initial = await observe({ updated_at: '2024-01-01T00:00:00Z' })
-    const reader = deletion('one', initial!.version)
+    const reader = deletion('one', initial!.version, personal.name)
     const earlier = { ...deleted, id: 10, event_type: 'added', event_date: '2024-01-01T00:00:00Z' }
     page({ results: [deleted], next_cursor: 'more' })
     page({ results: [earlier], next_cursor: null })
@@ -404,7 +404,7 @@ it.each(['same', 'different', 'reappeared', 'shared', 'unavailable', 'incomplete
 it('rejects a different event time even within the same millisecond after approval', async () => {
   const { page, deletion } = setup()
   const initial = await observe({ updated_at: '2024-01-01T00:00:00Z' })
-  const reader = deletion('one', initial!.version)
+  const reader = deletion('one', initial!.version, personal.name)
   for (const fraction of ['000001', '000002']) {
     page({ results: [{ ...deleted, event_date: '2024-02-01T00:00:00.' + fraction + 'Z' }], next_cursor: null })
     page({ results: [], next_cursor: null })
@@ -426,7 +426,7 @@ it.each(['same', 'earlier', 'later'])(
       { since: '2024-02-01T00:00:00.000Z', until: '2024-02-02T00:00:00.000Z' },
     )
     if (!completed) throw Error()
-    const reader = deletion('one', completed.version)
+    const reader = deletion('one', completed.version, personal.name)
     const fraction = relation === 'same' ? '123900' : relation === 'earlier' ? '122999' : '124000'
     page({ results: [{ ...deleted, event_date: '2024-02-01T00:00:00.' + fraction + 'Z' }], next_cursor: null })
     page({ results: [], next_cursor: null })

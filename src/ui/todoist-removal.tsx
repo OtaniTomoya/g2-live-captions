@@ -81,7 +81,7 @@ export function TodoistRemoval({ generation, close }: { generation: string; clos
       selected,
     )
     const title = await reader.personal()
-    const history = reader.deletion(link.remote, link.version)
+    const history = reader.deletion(link.remote, link.version, title)
     const marker = await history.observe()
     if ('error' in marker) throw Error()
     const review = await reviewImport({ db, settings, active, verified: current }, target, marker, history)

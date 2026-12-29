@@ -6,7 +6,7 @@ const activity = z.object({
   object_type: z.literal('item'),
   object_id: todoistId,
   parent_project_id: todoistId,
-  event_type: z.string().min(1),
+  event_type: z.string().regex(/^[a-z][a-z0-9_]*$/),
   event_date: z.iso.datetime({ offset: true }),
 })
 const page = z.object({

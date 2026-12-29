@@ -29,6 +29,9 @@ it.each([
   {},
   { results: [event] },
   page([event, {}]),
+  ...[' ', 'added\n', 'up\u0000dated'].map((event_type) =>
+    page([event, { ...event, id: 2, event_type, event_date: '2024-01-01T00:00:00Z' }]),
+  ),
   page([event, event]),
   page([{ ...event, id: Number.MAX_SAFE_INTEGER + 1 }]),
   page([{ ...event, event_date: '2999-06-01T00:00:00Z' }]),

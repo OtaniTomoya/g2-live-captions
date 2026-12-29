@@ -89,7 +89,7 @@ it.each(['ok', 'private', 'link', 'disconnect', 'changed', 'closed', 'conflict',
       { account, token, settings, signal: controller.signal, current: active, verifyTodoist: verified },
       selection,
       () => db.taskSelections.get('todoist'),
-    ).deletion(link.remote, link.version)
+    ).deletion(link.remote, link.version, '仕事')
     responses()
     const item = await reader.observe()
     if ('error' in item) throw Error()
