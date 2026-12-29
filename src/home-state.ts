@@ -45,6 +45,7 @@ const response = z.object({
   last_changed: z.iso.datetime({ offset: true }).optional(),
   state: z.string().max(32),
   attributes: z.object({
+    current_position: z.number().min(0).max(100).nullish(),
     device_class: z.string().max(64).optional(),
     supported_features: z.number().int().nonnegative().optional(),
     entity_id: z.unknown().optional(),
@@ -61,6 +62,7 @@ export function homeState(entity: string, raw: unknown) {
   const known = domains[domain].safeParse(state)
   if (!known.success) return
   return {
+    position: domain === 'cover' ? attributes.current_position : undefined,
     climate: domain === 'climate' ? hvac.parse(attributes) : undefined,
     alarm: domain === 'alarm_control_panel' ? alarm.parse(attributes) : undefined,
     changed: result.data.last_changed,

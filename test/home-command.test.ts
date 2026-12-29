@@ -180,3 +180,15 @@ it('rejects a state that changed and returned to its original value', async () =
   expect(await r.send({ index: 0 })).toBe('expired')
   expect(get).toHaveBeenCalledTimes(2)
 })
+it('allows opening a partly open cover but rejects movement since confirmation', async () => {
+  const s = source()
+  s.entity = 'cover.demo'
+  s.settings.home!.devices[0]!.entity = s.entity
+  const cover = (current_position: number) =>
+    Response.json({ entity_id: s.entity, state: 'open', attributes: { supported_features: 11, current_position } })
+  get.mockImplementationOnce(async () => cover(40)).mockImplementationOnce(async () => cover(90))
+  const r = await review(s)
+  expect(choices(r.device).map((x) => x.service)).toEqual(['open_cover', 'close_cover'])
+  expect(await r.send({ index: 0 })).toBe('expired')
+  expect(get).toHaveBeenCalledTimes(2)
+})

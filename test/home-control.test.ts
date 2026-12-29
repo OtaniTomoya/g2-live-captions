@@ -16,12 +16,16 @@ afterEach(() => {
   origins.delete(site)
   vi.unstubAllGlobals()
 })
-async function control(alarm = false) {
+async function control(alarm = false, climate = false) {
   vi.stubGlobal('origin', 'https://app.example.invalid')
   origins.add(site)
-  const entity = alarm ? 'alarm_control_panel.example' : 'lock.example'
-  const state = alarm ? 'armed_home' : 'locked'
-  const attributes = alarm ? { code_format: 'number' } : {}
+  const entity = climate ? 'climate.example' : alarm ? 'alarm_control_panel.example' : 'lock.example'
+  const state = climate ? 'heat' : alarm ? 'armed_home' : 'locked'
+  const attributes = climate
+    ? { temperature: 20, min_temp: 10, max_temp: 28, supported_features: 1 }
+    : alarm
+      ? { code_format: 'number' }
+      : {}
   const label = '玄関'
   const home = {
     origin: site,
@@ -39,13 +43,14 @@ async function control(alarm = false) {
       : Response.json({ entity_id: entity, state, attributes }),
   )
   vi.stubGlobal('fetch', request)
-  const action = alarm ? '警戒を解除' : '解錠する'
+  const action = climate ? '目標温度を変更' : alarm ? '警戒を解除' : '解錠する'
   await click(byText('状態を確認'))
   await vi.waitFor(() => expect(top().textContent).toContain(action))
   await click(byText(action))
   expect(top().textContent).toContain('玄関（' + entity + '）')
   expect(top().textContent).toContain(site)
   expect(request).toHaveBeenCalledTimes(1)
+  await ion($('ion-checkbox[data-home-agree]'), 'ionChange', { checked: true })
   return { request, h }
 }
 it('waits for explicit lock confirmation and reports the observed state', async () => {
@@ -92,4 +97,30 @@ it('expires an unused confirmation and clears the PIN', async () => {
   await vi.waitFor(() => expect(top().textContent).not.toContain('確認して実行'))
   expect(field.value).toBe('')
   expect(request).toHaveBeenCalledTimes(1)
+})
+it('warns on return after an interrupted POST and requires a new acknowledgement', async () => {
+  const { request } = await control()
+  request.mockImplementationOnce(async () =>
+    Response.json({ entity_id: 'lock.example', state: 'locked', attributes: {} }),
+  )
+  request.mockImplementationOnce(async () => {
+    window.dispatchEvent(new Event('pagehide'))
+    return Response.json([])
+  })
+  await click(byText('確認して実行'))
+  await vi.waitFor(() => expect(top().textContent).toContain('状態を確認'))
+  expect(top().textContent).toContain('再操作の前に Home Assistant')
+  await click(byText('状態を確認'))
+  await vi.waitFor(() => expect(top().textContent).toContain('解錠する'))
+  await click(byText('解錠する'))
+  await click(byText('確認して実行'))
+  expect(request).toHaveBeenCalledTimes(4)
+})
+
+it('shows the observed thermostat target when the server has not applied the request yet', async () => {
+  const { request } = await control(false, true)
+  await ion($('ion-input[label="目標温度"]'), 'ionInput', { value: '23' })
+  await click(byText('確認して実行'))
+  await vi.waitFor(() => expect(top().textContent).toContain('再取得時の状態は暖房（設定温度 20）'))
+  expect(request).toHaveBeenCalledTimes(4)
 })

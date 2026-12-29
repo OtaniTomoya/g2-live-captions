@@ -10,7 +10,7 @@ export const modes = {
   fan_only: '送風',
   off: 'オフ',
 }
-export function choices({ domain, state, features, climate, alarm }: Device) {
+export function choices({ domain, state, features, climate, alarm, position }: Device) {
   const rows: Option[] = []
   const add = (service: string, label: string, feature = 0) => {
     if (!feature || (features & feature) !== 0) rows.push({ service, label })
@@ -23,7 +23,7 @@ export function choices({ domain, state, features, climate, alarm }: Device) {
       if (state === 'on') add('turn_off', 'オフにする', domain === 'fan' ? 16 : 0)
       break
     case 'cover':
-      if (state === 'closed') add('open_cover', '開ける', 1)
+      if (state === 'closed' || (state === 'open' && position != null && position < 100)) add('open_cover', '開ける', 1)
       if (state === 'open') add('close_cover', '閉める', 2)
       if (state === 'opening' || state === 'closing') add('stop_cover', '停止する', 8)
       break

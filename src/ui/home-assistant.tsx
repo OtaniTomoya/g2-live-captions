@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { containsCredential, homeKeyConflict, homeRecord, type Settings } from '../config'
-import { choices } from '../home-actions'
+import { choices, type Device } from '../home-actions'
 import { inspect, payload } from '../home-command'
 import { probeHomeDevice } from '../home-read'
 import { homeOrigin } from '../providers'
-import { evValue, Hint, Page, WarnCard } from './common'
+import { evChecked, evValue, Hint, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import { useExport } from './use-export'
 
@@ -49,6 +49,12 @@ export function HomeAssistantPage() {
                 ? 'プライベートモード中は機器を利用できません。'
                 : '接続先が一致しません。専用版の設定を確認してください。'}
             </WarnCard>
+          )}
+          {account && (
+            <Hint>
+              操作中に画面を閉じても送信済みの操作は取り消せません。結果が不明な場合は再操作の前に Home Assistant
+              で確認してください。
+            </Hint>
           )}
           {account?.devices.map((device) => (
             <ion-list key={device.entity} inset>
@@ -316,9 +322,19 @@ const states = {
   disarming: '警戒解除中',
   triggered: '発報中',
 }
+function describe(device: Device) {
+  const extra =
+    device.position != null
+      ? '（開度 ' + device.position + '%）'
+      : device.climate?.temperature != null
+        ? '（設定温度 ' + device.climate.temperature + '）'
+        : ''
+  return states[device.state] + extra
+}
 function DeviceStatus({ settings, device, close }: { settings: Settings; device: Choice; close: () => void }) {
   const { store } = useEnv()
   const [review, setReview] = useState<Extract<Awaited<ReturnType<typeof inspect>>, { send: unknown }>>()
+  const [agreed, agree] = useState(false)
   const [selected, select] = useState<number>()
   const [temperature, change] = useState('')
   const pin = useRef<HTMLIonInputElement | null>(null)
@@ -340,8 +356,7 @@ function DeviceStatus({ settings, device, close }: { settings: Settings; device:
       verify: () => store.vaultSettingsCurrent(settings),
     })
     if (active() && 'send' in result) setReview(result)
-    if (active())
-      show('error' in result ? issues[result.error] : '取得時の状態は' + states[result.device.state] + 'です。')
+    if (active()) show('error' in result ? issues[result.error] : '取得時の状態は' + describe(result.device) + 'です。')
   })
   useLayoutEffect(() => {
     if (!review) return
@@ -358,7 +373,7 @@ function DeviceStatus({ settings, device, close }: { settings: Settings; device:
   const action = selected !== undefined ? options[selected] : undefined
   const climate = review?.device.climate
   async function confirm() {
-    if (!active() || busy.current || !review || selected === undefined) return
+    if (!agreed || !active() || busy.current || !review || selected === undefined) return
     const input = { index: selected, code: secret.current, temperature }
     clear()
     if (!payload(device.entity, review.device, input)) return show('入力内容を確認してください。')
@@ -370,8 +385,7 @@ function DeviceStatus({ settings, device, close }: { settings: Settings; device:
       if (!active()) return
       if (result === 'expired' || result === 'invalid') show('送信しませんでした。状態と入力を確認し直してください。')
       else if (result === 'uncertain') show('操作結果は不明です。再操作の前に Home Assistant で確認してください。')
-      else
-        show('要求を受け付けました。再取得時の状態は' + states[result.state] + 'です。実際の動作を確認してください。')
+      else show('要求を受け付けました。再取得時の状態は' + describe(result) + 'です。実際の動作を確認してください。')
     } catch {
       if (active()) show('操作結果は不明です。Home Assistant で確認してください。')
     }
@@ -425,7 +439,13 @@ function DeviceStatus({ settings, device, close }: { settings: Settings; device:
                   </ion-item>
                 </>
               )}
-              <ion-button expand="block" color="danger" onClick={() => void confirm()}>
+              <Hint>前回の結果が不明な場合は再操作の前に Home Assistant で確認してください。</Hint>
+              <ion-item>
+                <ion-checkbox data-home-agree="" checked={agreed} onionChange={(e: Event) => agree(evChecked(e))}>
+                  安全を確認し、重複操作でないことを確認しました
+                </ion-checkbox>
+              </ion-item>
+              <ion-button disabled={!agreed} expand="block" color="danger" onClick={() => void confirm()}>
                 確認して実行
               </ion-button>
             </>
