@@ -54,10 +54,11 @@ export function taskLens() {
     return {
       close: () => job.abort(),
       reject: () => client.rejectAccess(),
-      async read() {
+      async read(requestSignal: AbortSignal) {
+        const pending = AbortSignal.any([signal, requestSignal])
         if (!active()) throw Error()
-        const token = await client.token(signal)
-        const current = () => active() && client.validAccess(token)
+        const token = await client.token(pending)
+        const current = () => !pending.aborted && active() && client.validAccess(token)
         if (
           !current() ||
           !settings.googleTasks ||

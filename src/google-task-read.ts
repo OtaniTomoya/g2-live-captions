@@ -8,12 +8,14 @@ export type Source = {
   account: string
   token: string
   settings: Settings
+  requestSignal?: AbortSignal
   signal: AbortSignal
   current: (account: string) => boolean
 }
 export type Failure = 'cancelled' | 'access' | 'rate' | 'unavailable' | 'changed' | 'unsafe'
 
-export function taskReader({ account, token, settings, signal, current }: Source) {
+export function taskReader({ account, token, settings, signal: lifetime, requestSignal, current }: Source) {
+  const signal = requestSignal ? AbortSignal.any([lifetime, requestSignal]) : lifetime
   const live = () => !signal.aborted && !settings.privateMode && current(account)
   const unsafe = (value: string) =>
     containsAccess(value, token) || containsStoredKey(value, settings) || escapedStoredKey(value, settings)

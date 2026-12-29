@@ -23,6 +23,7 @@ import {
   sessionLayout,
   startLayout,
   type TextRole,
+  taskColumnsLayout,
 } from '../src/glasses/layout'
 import { GlassesRenderer, type LensBridge, type LensChange, PageCreation } from '../src/glasses/renderer'
 
@@ -631,6 +632,31 @@ describe('§101 reminder delivery', () => {
     await vi.advanceTimersByTimeAsync(500)
     expect(calls.filter(isText).at(-1)?.p.content).toBe('● 認識中')
     r.dispose()
+  })
+  it('§248 waits for the list highlight and never accepts its masked replacement', async () => {
+    const { bridge } = fakeBridge({ delay: 100 })
+    const settings = parseSettings('')
+    settings.search.tavily.apiKey = 'secretword'
+    const renderer = new GlassesRenderer(bridge, { settings: () => settings })
+    const show = (trigger: string) =>
+      renderer.show({
+        layout: taskColumnsLayout(),
+        positionRequired: true,
+        text: { main: 'タップで開く', footer: '全リスト', status: '', trigger },
+        images: {},
+      })
+    show('● 自宅')
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(renderer.promptReady('start')).toBe(true)
+    show('● 仕事')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(renderer.promptReady('start')).toBe(false)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(renderer.promptReady('start')).toBe(true)
+    show('secret word')
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(renderer.promptReady('start')).toBe(false)
+    renderer.dispose()
   })
   it.each(['main', 'footer', 'status'] as const)('§118 never confirms a masked %s in the Ask editor', async (role) => {
     const { bridge } = fakeBridge()

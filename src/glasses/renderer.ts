@@ -196,6 +196,7 @@ export class GlassesRenderer {
       this.base &&
       (frame.text.main !== this.base.text.main ||
         frame.text.footer !== this.base.text.footer ||
+        frame.text.trigger !== this.base.text.trigger ||
         !frame.text.status?.startsWith(this.base.text.status ?? ''))
     )
       return false
@@ -205,7 +206,7 @@ export class GlassesRenderer {
       this.text
         .get(role)
         ?.isDelivered(role, clampContent(frame.text[role] ?? '', LIMITS.upgradeChars, KEEP[role]), stableMs) === true
-    if (screen === 'start' && frame.text.dow0 !== undefined)
+    if (screen === 'start' && (frame.text.dow0 !== undefined || frame.positionRequired))
       return frame.layout.boxes.every((b) => b.kind !== 'text' || delivered(b.role))
     if (screen === 'session') return delivered('cue')
     return (

@@ -9,7 +9,7 @@ import { googleDefaultList, googleTaskLists } from '../google-task-lists'
 import { type Source, taskReader } from '../google-task-read'
 
 export type TaskAccess = {
-  read: () => Promise<Source>
+  read: (signal: AbortSignal) => Promise<Source>
   close: () => void
   reject: () => void
 }
@@ -18,9 +18,13 @@ const detail = hubTaskLayout()
 type Lists = Exclude<Awaited<ReturnType<ReturnType<typeof googleTaskLists>>>, { error: string }>
 type Tasks = Exclude<Awaited<ReturnType<ReturnType<typeof googleTaskItems>['load']>>, { error: string }>
 type List = { title: string; candidate?: Lists['items'][number] }
+function hasAddress(value: string) {
+  return [...value.matchAll(/[a-z][a-z0-9+.-]*:[^\s]+/gi)].some(([candidate]) => URL.canParse(candidate))
+}
 function clean(source: Source, value: string) {
   const visible = presentationText(captionText(value)).replace(/\s+/g, ' ').trim()
   return visible &&
+    !hasAddress(visible) &&
     !unsafeTranscript(visible, source.settings) &&
     !taskReader(source).unsafe(visible.replace(/\s/g, ''))
     ? visible
@@ -45,7 +49,7 @@ export class TaskColumns {
   private initial = ''
   private shown = -1
   private right = false
-  private busy = false
+  private pending: AbortController | undefined
   private failed = false
   private closed = false
   private listLimit = false
@@ -63,13 +67,16 @@ export class TaskColumns {
     this.access.close()
   }
   private async fetch(action: 'start' | 'lists' | 'select' | 'more') {
-    this.busy = true
+    const request = new AbortController()
+    this.pending = request
     this.failed = false
     try {
-      const source = await this.access.read()
+      const source = { ...(await this.access.read(request.signal)), requestSignal: request.signal }
+      if (this.closed || request.signal.aborted) return
       this.unsafe = (value: string) =>
         unsafeTranscript(value, source.settings) ||
         taskReader(source).unsafe(value.replace(/\s/g, '')) ||
+        hasAddress(value.replace(/\n/g, '')) ||
         presentationText(value) !== value
       const check = <T extends object>(result: T): Exclude<T, { error: string }> => {
         if (this.closed || !taskReader(source).live()) throw Error()
@@ -116,6 +123,7 @@ export class TaskColumns {
       this.shown = this.list
       this.right = action !== 'start'
     } catch {
+      if (request.signal.aborted) return
       this.failed = true
       if (action === 'start') {
         this.lists = []
@@ -123,22 +131,27 @@ export class TaskColumns {
         this.listLimit = false
       }
     } finally {
-      this.busy = false
-      if (!this.closed) this.redraw()
+      if (this.pending === request) {
+        this.pending = undefined
+        if (!this.closed) this.redraw()
+      }
     }
   }
   input(g: Gesture) {
     if (this.closed) return false
     const delta = g.kind === 'scrollUp' ? -1 : g.kind === 'scrollDown' ? 1 : 0
     if (g.kind === 'doubleClick') {
-      if (this.busy) return false
+      if (this.pending && this.right) {
+        this.pending.abort()
+        this.pending = undefined
+      }
       if (this.pages.length) this.pages = []
       else if (this.right) this.right = false
       else return false
       this.failed = false
-    } else if (this.busy) return true
+    } else if (this.pending) return true
     else if (this.pages.length) this.page = Math.max(0, Math.min(this.page + delta, this.pages.length - 1))
-    else if (delta) {
+    else if (delta && this.lists.length) {
       this.failed = false
       if (this.right)
         this.task = Math.max(0, Math.min(this.task + delta, this.titles.length - 1 + Number(!!this.nextTask)))
@@ -167,7 +180,7 @@ export class TaskColumns {
     const lists = this.lists.map((row) => row.title)
     if (this.nextList) lists.push('次のリスト')
     const tasks = this.nextTask ? [...this.titles, '次のタスク'] : this.titles
-    const main = this.busy
+    const main = this.pending
       ? '読み込み中'
       : this.failed
         ? '取得失敗　タップで再試行'

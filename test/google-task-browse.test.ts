@@ -170,3 +170,48 @@ it('removes links from lens list names and from task detail', async () => {
   expect(view.frame('').text.main).toBe('確認')
   view.close()
 })
+
+it('preserves retry after scrolling with no data', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response('', { status: 503 })))
+  const redraw = vi.fn()
+  const view = new TaskColumns({ read: async () => source, close: vi.fn(), reject: vi.fn() }, redraw)
+  await vi.waitFor(() => expect(redraw).toHaveBeenCalledOnce())
+  view.input({ kind: 'scrollDown' })
+  expect(view.frame('').text.main).toContain('再試行')
+  view.close()
+})
+it.each(['ftp://127.0.0.1/a', 'file:///tmp/report'])('omits %s from list titles', async (title) => {
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ id: 'home', title }))
+      .mockResolvedValueOnce(Response.json({ kind: 'tasks#taskLists' }))
+      .mockResolvedValueOnce(Response.json({ kind: 'tasks#tasks' })),
+  )
+  const redraw = vi.fn()
+  const view = new TaskColumns({ read: async () => source, close: vi.fn(), reject: vi.fn() }, redraw)
+  await vi.waitFor(() => expect(redraw).toHaveBeenCalledOnce())
+  expect(view.frame('').text.trigger).not.toContain('://')
+  view.close()
+})
+it('backs out of a pending task page to the list column and aborts just that request', async () => {
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ id: 'home', title: '自宅' }))
+    .mockResolvedValueOnce(Response.json({ kind: 'tasks#taskLists' }))
+    .mockResolvedValueOnce(Response.json({ kind: 'tasks#tasks', nextPageToken: 'more' }))
+    .mockImplementationOnce(() => new Promise(() => {}))
+  vi.stubGlobal('fetch', send)
+  const redraw = vi.fn()
+  const view = new TaskColumns({ read: async () => source, close: vi.fn(), reject: vi.fn() }, redraw)
+  await vi.waitFor(() => expect(redraw).toHaveBeenCalledOnce())
+  view.input({ kind: 'click' })
+  view.input({ kind: 'click' })
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(4))
+  expect(view.input({ kind: 'doubleClick' })).toBe(true)
+  expect(send.mock.calls[3]![1].signal.aborted).toBe(true)
+  expect(view.frame('').text.footer).toContain('全リスト')
+  expect(source.signal.aborted).toBe(false)
+  view.close()
+})
