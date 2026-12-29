@@ -203,3 +203,38 @@ it('connects and selects, then forgets the list offline without revealing its na
   expect(await h.db.taskSelections.get('caldav')).toBeUndefined()
   expect(send).toHaveBeenCalledTimes(3)
 })
+
+it.each(['during listing', 'during confirmation'] as const)(
+  'rejects stale list results and approval %s',
+  async (reason) => {
+    const { db, send, overlays } = await open()
+    const change = () =>
+      db.taskSelections.put({
+        service: 'caldav',
+        account,
+        list: 'other',
+        generation: crypto.randomUUID(),
+        importStamp: crypto.randomUUID(),
+      })
+    send
+      .mockImplementationOnce(async () => {
+        if (reason === 'during listing') await change()
+        return xml(root + row())
+      })
+      .mockResolvedValueOnce(xml(row()))
+    await click(byId('lists-load'))
+    if (reason === 'during confirmation') {
+      await ready('list-1')
+      vi.spyOn(overlays, 'confirm').mockImplementationOnce(async () => {
+        await change()
+        return true
+      })
+      await click(byId('list-1'))
+    }
+    await ready('lists-clear')
+    await ready('lists-load')
+    expect(top().textContent).not.toContain(entry.name)
+    expect(send).toHaveBeenCalledOnce()
+    expect((await db.taskSelections.get('caldav'))?.list).toBe('other')
+  },
+)

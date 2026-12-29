@@ -75,3 +75,47 @@ it('refuses a change to two dedicated accounts in one save', async () => {
   expect(await db.caldavEpoch.count()).toBe(0)
   expect(await db.todoistEpoch.count()).toBe(0)
 })
+
+it.each(['revoke', 'privacy'] as const)('rechecks authority after the last settings read on %s', async (mode) => {
+  const kv = memStore()
+  const store = await AppStore.open(kv, db)
+  await store.update((s) => ({ ...s, caldav }))
+  const get = kv.get
+  vi.spyOn(kv, 'get').mockImplementationOnce(async (key) => {
+    const raw = await get(key)
+    if (mode === 'revoke') await db.caldavEpoch.put({ id: 'current', revision: null })
+    else await db.deletion.put({ scope: 'privacy', id: crypto.randomUUID() })
+    return raw
+  })
+  expect(await store.forScreens(() => true).verifyCaldav(store.get().settings)).toBe(false)
+})
+it.each(['privacy', 'all'] as const)(
+  'permits only offline disconnection under a privacy marker, pending=%s',
+  async (scope) => {
+    const kv = memStore()
+    const store = await AppStore.open(kv, db)
+    await store.update((s) => ({ ...s, caldav }))
+    await db.taskSelections.put({
+      service: 'caldav',
+      account: caldav.generation,
+      list: 'work',
+      generation: crypto.randomUUID(),
+      importStamp: crypto.randomUUID(),
+    })
+    const id = crypto.randomUUID()
+    await db.deletion.put({ scope, id })
+    const reopened = await AppStore.open(kv, db)
+    const remove = reopened.forScreens(() => true).updateCaldav(reopened.get().settings, null, () => true)
+    if (scope === 'all') {
+      await expect(remove).rejects.toThrow()
+      expect(await db.taskSelections.get('caldav')).toBeDefined()
+    } else {
+      await remove
+      expect(reopened.get().settings.privateMode).toBe(true)
+      expect(await db.taskSelections.get('caldav')).toBeUndefined()
+      expect((await db.caldavEpoch.get('current'))?.revision).toBeNull()
+      expect((await AppStore.open(kv, db)).get().settings.caldav).toBeNull()
+    }
+    expect((await db.deletion.get(scope))?.id).toBe(id)
+  },
+)

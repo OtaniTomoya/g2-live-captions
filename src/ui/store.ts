@@ -42,6 +42,7 @@ import { caldavAccount, todoistAccount } from '../personal-task-account'
 import { caldavOrigin } from '../providers'
 import type { Retention } from '../retention'
 import { REFUSAL } from '../status'
+import { type ChoiceReview, reviewChoice } from '../task-choice'
 import { todoistCurrent } from '../todoist-account'
 
 const storageEstimate = z.object({ quota: z.number().positive(), usage: z.number().nonnegative() })
@@ -792,18 +793,30 @@ export class AppStore {
           ),
         )
       },
-      verifyCaldav: async (expected: Settings) => {
+      verifyCaldav: async (expected: Settings, review?: ChoiceReview) => {
         const record = expected.caldav
-        const current = () => active() && !this.data.settings.privateMode && this.data.settings === expected
-        if (!current()) return false
-        return (
+        const current = () =>
+          active() &&
+          !this.data.settings.privateMode &&
+          this.data.settings === expected &&
           !!caldavOrigin() &&
-          !(await this.db.deletion.count()) &&
-          (!record ||
-            (record.origin === caldavOrigin() && (await caldavAccount.current(this.db, record.generation)))) &&
-          (await this.vaultSettingsCurrent(expected)) &&
-          current()
+          (!record || record.origin === caldavOrigin())
+        if (!current() || !(await this.vaultSettingsCurrent(expected)) || !current()) return false
+        const db = this.db
+        // Read all authorization state together after the native bridge has returned.
+        const valid = await db.transaction(
+          'r',
+          [db.caldavEpoch, db.deletion, db.taskSelections, db.taskLinks],
+          async () => {
+            if (await db.deletion.count()) return false
+            if (!record) return !review
+            if (!(await caldavAccount.current(db, record.generation))) return false
+            return (
+              !review || JSON.stringify(review) === JSON.stringify(await reviewChoice(db, record.generation, 'caldav'))
+            )
+          },
         )
+        return valid && current()
       },
       verifyCalendar: async (
         record: NonNullable<Settings['calendar']>,

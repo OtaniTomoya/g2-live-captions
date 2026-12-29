@@ -10,7 +10,11 @@ function taskAccount(service: 'caldav' | 'todoist') {
   }
   function replace(db: AppDB, previous: string | null, next: string | null, active: () => boolean) {
     return db.transaction('rw', [epoch(db), db.taskSelections, db.taskLinks, db.deletion], async () => {
-      if (!active() || (await db.deletion.count()) || ((await epoch(db).get('current'))?.revision ?? null) !== previous)
+      if (
+        !active() ||
+        (service === 'caldav' && next === null ? await db.deletion.get('all') : await db.deletion.count()) ||
+        ((await epoch(db).get('current'))?.revision ?? null) !== previous
+      )
         throw new TaskExpired()
       if (next !== null && (previous !== null || !z.uuidv4().safeParse(next).success)) throw new TaskExpired()
       const selection = await db.taskSelections.get(service)

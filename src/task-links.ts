@@ -61,7 +61,12 @@ export function selectTaskList(
   serviceSchema.parse(service)
   return db.transaction('rw', [db.taskSelections, db.taskLinks, db.deletion], async () => {
     const old = await db.taskSelections.get(service)
-    if (!active() || old?.generation !== previous || (await db.deletion.count())) throw new TaskExpired()
+    if (
+      !active() ||
+      old?.generation !== previous ||
+      (service === 'caldav' && selected === null ? await db.deletion.get('all') : await db.deletion.count())
+    )
+      throw new TaskExpired()
     if (old) await forgetLinks(db, old)
     const selection = selected
       ? { ...selected, service, generation: crypto.randomUUID(), importStamp: crypto.randomUUID() }

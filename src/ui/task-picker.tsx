@@ -53,7 +53,7 @@ export function Picker({
     !settings.privateMode &&
     (caldav ? settings.caldav : todoist ? settings.todoist : settings.googleTasks)?.generation === account
   async function verified() {
-    if (caldav) return current() && (await store.verifyCaldav(settings)) && current()
+    if (caldav) return current() && (await store.verifyCaldav(settings, review)) && current()
     if (todoist) return current() && (await store.verifyTodoist(settings)) && current()
     const record = settings.googleTasks
     return current() && !!record && (await store.verifyCalendar(record, 'googleTasks')) && current()
