@@ -24,14 +24,28 @@ const activeTask = z.object({
   due: z.object({ is_recurring: z.literal(false) }).nullable(),
   deadline: z.object({ date: z.iso.date() }).nullable(),
 })
-export async function todoistObservation(input: unknown, project: string, settings: Settings) {
+const finishedTask = activeTask.extend({ checked: z.literal(true), completed_at: z.iso.datetime({ offset: true }) })
+export type Interval = { since: string; until: string }
+const bound = z.iso.datetime({ precision: 3 })
+export function validInterval({ since, until }: Interval) {
+  if (!bound.safeParse(since).success || !bound.safeParse(until).success) return false
+  const duration = Date.parse(until) - Date.parse(since)
+  return duration > 0 && duration <= 28 * 86400000
+}
+export async function todoistObservation(input: unknown, project: string, settings: Settings, interval?: Interval) {
   const token = settings.todoist?.apiKey
   if (!token || settings.privateMode) return
-  const parsed = activeTask.safeParse(input)
+  const parsed = (interval ? finishedTask : activeTask).safeParse(input)
   if (!parsed.success || parsed.data.project_id !== project) return
   const { id, content: title, deadline, due } = parsed.data
+  const completedAt = parsed.data.completed_at
+  if (interval) {
+    if (!completedAt || !validInterval(interval)) return
+    const time = Date.parse(completedAt)
+    if (!Number.isFinite(time) || time < Date.parse(interval.since) || time >= Date.parse(interval.until)) return
+  }
   const visible = title.replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
-  const value = { title, due: deadline?.date ?? null, done: false }
+  const value = { title, due: deadline?.date ?? null, done: parsed.data.checked }
   if (
     !visible ||
     /[\p{Cc}\p{Bidi_Control}]/u.test(title) ||
@@ -41,5 +55,5 @@ export async function todoistObservation(input: unknown, project: string, settin
     return
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(input)))
   const version = Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('')
-  return { remote: id, version, value, scheduled: !!due }
+  return { remote: id, version, value, scheduled: !!due, ...(completedAt ? { completedAt } : {}) }
 }

@@ -239,7 +239,7 @@ function Projects({ account }: { account: string }) {
                 receive(value.generation)
               }}
             >
-              未完了タスクの取り込み
+              タスクの取り込み
             </ion-button>
           )}
           <ion-button

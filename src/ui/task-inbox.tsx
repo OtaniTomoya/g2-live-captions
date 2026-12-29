@@ -12,7 +12,7 @@ import { useExport } from './use-export'
 type Reader = ReturnType<typeof googleTaskItems>
 type Page = Exclude<Awaited<ReturnType<Reader['load']>>, { error: string }>
 type Preview = NonNullable<Awaited<ReturnType<typeof reviewImport>>>
-type Batch = { selection: Selection; reader: Reader | ReturnType<typeof todoistItems>; page: Page }
+type Batch = { selection: Selection; reader: Parameters<typeof reviewImport>[3]; page: Page }
 const labels = {
   pending: '送信結果が未確認です',
   conflict: '変更が競合しています',
@@ -31,6 +31,29 @@ export function Summary({ value }: { value: Observation }) {
         {value.done ? '完了' : '未完了'}　{value.due ? '期限 ' + value.due : '期限なし'}
       </p>
     </ion-label>
+  )
+}
+function CompletionRange({ since, until }: { since: string; until: string }) {
+  const format = new Intl.DateTimeFormat('ja-JP', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    fractionalSecondDigits: 3,
+    timeZoneName: 'shortOffset',
+  })
+  return (
+    <Hint>
+      <span data-testid="completion-range">
+        完了日時（端末の時刻）
+        <br />
+        <time dateTime={since}>{format.format(new Date(since))}</time> 以上
+        <br />
+        <time dateTime={until}>{format.format(new Date(until))}</time> 未満
+      </span>
+    </Hint>
   )
 }
 export function TaskInbox({
@@ -52,6 +75,7 @@ export function TaskInbox({
   const todoist = service === 'todoist'
   const provider = todoist ? 'Todoist' : 'Google'
   const client = todoist ? undefined : googleTasksClient(store)
+  const [windowEnd, until] = useState<number>()
   const [batch, set] = useState<Batch>()
   const [preview, show] = useState<Preview>()
   const [busy, wait] = useState(false)
@@ -90,7 +114,11 @@ export function TaskInbox({
       if (active()) wait(false)
     }
   }
-  async function load(previous?: Batch) {
+  const period = 28 * 86400000
+  function interval(end: number) {
+    return { since: new Date(end - period).toISOString(), until: new Date(end).toISOString() }
+  }
+  async function load(previous?: Batch, end = windowEnd) {
     const selected = await selection()
     const token = client ? await client.token(signal) : settings.todoist?.apiKey
     if (!token) throw Error()
@@ -102,11 +130,12 @@ export function TaskInbox({
       signal,
       current: () => active() && (!client || client.validAccess(token)),
     }
-    const reader = client
+    const base = client
       ? googleTaskItems(source, selected.list)
       : todoistItems({ ...source, verifyTodoist: store.verifyTodoist }, selected, () =>
           store.db.taskSelections.get('todoist'),
         )
+    const reader = base.service === 'todoist' && end !== undefined ? base.completed(interval(end)) : base
     const page = await (previous?.page.next ? previous.page.next(source) : reader.load())
     if (!active()) return
     if ('error' in page) {
@@ -179,9 +208,7 @@ export function TaskInbox({
   return (
     <div ref={anchor}>
       <Hint>
-        {todoist
-          ? '選択中のプロジェクトの未完了タスクを1件ずつ取り込みます。'
-          : '選択中のリストから1件ずつ取り込みます。'}
+        {todoist ? '選択中のプロジェクトから1件ずつ取り込みます。' : '選択中のリストから1件ずつ取り込みます。'}
         {provider} の予定日時と繰り返しは取り込めません。期限は予定日とは別です。
       </Hint>
       <ion-button fill="clear" onClick={lock}>
@@ -236,8 +263,62 @@ export function TaskInbox({
         </>
       ) : (
         <>
+          {todoist && (
+            <>
+              {windowEnd === undefined ? <Hint>未完了タスク</Hint> : <CompletionRange {...interval(windowEnd)} />}
+              <ion-button
+                disabled={busy}
+                data-testid="tasks-completed"
+                onClick={() =>
+                  run(async () => {
+                    const end = Date.now()
+                    set(undefined)
+                    until(end)
+                    await load(undefined, end)
+                  })
+                }
+              >
+                直近28日間の完了分を取得
+              </ion-button>
+              {windowEnd !== undefined && (
+                <>
+                  <ion-button
+                    disabled={busy}
+                    data-testid="tasks-earlier"
+                    onClick={() =>
+                      run(async () => {
+                        const end = windowEnd - period
+                        set(undefined)
+                        until(end)
+                        await load(undefined, end)
+                      })
+                    }
+                  >
+                    前の28日間を取得
+                  </ion-button>
+                  <ion-button
+                    disabled={busy}
+                    data-testid="tasks-active"
+                    onClick={() => {
+                      set(undefined)
+                      say('')
+                      until(undefined)
+                    }}
+                  >
+                    未完了に戻る
+                  </ion-button>
+                </>
+              )}
+            </>
+          )}
           <ion-button data-testid="tasks-load" disabled={busy} onClick={() => run(() => load())}>
-            {batch ? '最初から取得' : 'タスクを取得'}
+            {batch
+              ? '最初から取得'
+              : windowEnd !== undefined
+                ? 'この期間を取得'
+                : todoist
+                  ? '未完了を取得'
+                  : 'タスクを取得'}
           </ion-button>
           {batch && (
             <>
