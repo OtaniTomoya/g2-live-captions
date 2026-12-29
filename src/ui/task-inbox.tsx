@@ -241,7 +241,13 @@ export function TaskInbox({
           </ion-button>
           {batch && (
             <>
-              {batch.page.unsupported > 0 && <Hint>対応していない項目が{batch.page.unsupported}件あります。</Hint>}
+              {todoist ? (
+                <Hint>
+                  このページの表示は{batch.page.items.length}件、対象外は{batch.page.unsupported}件です。
+                </Hint>
+              ) : (
+                batch.page.unsupported > 0 && <Hint>対応していない項目が{batch.page.unsupported}件あります。</Hint>
+              )}
               {!batch.page.items.length && <Hint>このページに表示できる項目はありません。</Hint>}
               {batch.page.items.map((item, index) => (
                 <ion-item

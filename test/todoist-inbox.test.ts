@@ -275,7 +275,7 @@ it('continues past an unsupported page and verifies the selected task on the sec
     .mockResolvedValueOnce(Response.json({ results: [{ ...task, due: { is_recurring: true } }], next_cursor: 'page2' }))
     .mockResolvedValueOnce(Response.json(project))
   await click(byId('tasks-load'))
-  await vi.waitFor(() => expect(top().textContent).toContain('対応していない項目が1件'))
+  await vi.waitFor(() => expect(top().textContent).toContain('このページの表示は0件、対象外は1件です。'))
   expect(top().textContent).not.toContain(task.content)
   const second = { ...task, id: 'another', content: '次の項目' }
   respond(second)
@@ -291,4 +291,21 @@ it('continues past an unsupported page and verifies the selected task on the sec
   await vi.waitFor(() => expect(top().textContent).toContain('端末に反映しました'))
   expect(await db.taskLinks.toArray()).toMatchObject([{ remote: 'another' }])
   expect(await db.tasks.toArray()).toMatchObject([{ title: second.content }])
+})
+
+it.each([true, false])('counts both visible and excluded rows even at zero, mixed=%s', async (mixed) => {
+  const { send } = await preview()
+  await click(byText('一覧に戻る', 'ion-button'))
+  expect(top().textContent).toContain('このページの表示は1件、対象外は0件です。')
+  const results = [task, { ...task, id: 'two', checked: mixed }]
+  send
+    .mockResolvedValueOnce(Response.json(project))
+    .mockResolvedValueOnce(Response.json({ results }))
+    .mockResolvedValueOnce(Response.json(project))
+  await click(byId('tasks-load'))
+  await vi.waitFor(() =>
+    expect(top().textContent).toContain(
+      mixed ? 'このページの表示は1件、対象外は1件です。' : 'このページの表示は2件、対象外は0件です。',
+    ),
+  )
 })
