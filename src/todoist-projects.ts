@@ -36,7 +36,12 @@ type Source = {
   verifyTodoist: (expected: Settings) => Promise<boolean>
 }
 type Failure = { error: 'access' | 'cancelled' | 'rate' | 'changed' | 'unavailable' | 'unsafe' }
-type Choice = { title: string; position: number; confirm: () => Promise<{ account: string; list: string } | Failure> }
+type Choice = {
+  matches: (selected?: string) => boolean
+  title: string
+  position: number
+  confirm: () => Promise<{ account: string; list: string } | Failure>
+}
 type Page = { items: Choice[]; unsupported: number; incomplete: boolean; next?: () => Promise<Page | Failure> }
 export function todoistProjects(source: Source) {
   return discovery(source, false)
@@ -119,6 +124,7 @@ function discovery({ token, account, settings, signal, current, verifyTodoist }:
   }
   function choice(item: z.infer<typeof project>, position: number): Choice {
     return {
+      matches: (selected) => selected === item.id,
       title: item.name,
       position,
       async confirm() {

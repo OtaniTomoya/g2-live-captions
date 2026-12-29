@@ -21,7 +21,7 @@ afterEach(async () => {
   await db.delete()
 })
 
-import { commitChoice, reviewChoice } from '../src/google-task-choice'
+import { commitChoice, reviewChoice } from '../src/task-choice'
 
 it('keeps existing bindings when reselecting and allows offline clearing', async () => {
   const id = await commitIncoming(

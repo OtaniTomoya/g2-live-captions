@@ -252,7 +252,7 @@ module.
 - §216 src/vault-pin.ts and src/ui/pin-panel.tsx grant automatic cues a revocable excerpt. See vault, cue-engine, lifecycle-controller and ui-session tests.
 - §217 src/vault.ts checks mode consent before local automatic notes. See vault, lifecycle-controller and ui-settings tests.
 - §§242–243 src/google-task-{read,items,observation,import}.ts and src/ui/google-task-inbox.tsx read the selected list and verify individual approvals. Tests in test/google-task-{items,observation,import,inbox}.test.ts.
-- §241 src/ui/google-task-picker.tsx and src/google-task-choice.ts handle phone list selection and atomic replacement. See test/google-task-{picker,choice}.test.ts.
+- §241 src/ui/google-task-picker.tsx and src/task-choice.ts handle phone list selection and atomic replacement. See test/google-task-{picker,choice}.test.ts.
 - §240 src/google-task-account.ts checks the Google Tasks connection generation (Dexie v35). Pairing uses src/calendar-connection.ts and src/ui/calendar.tsx with an independent origin and scope. See test/google-task-*.test.ts.
 - §239 src/google-task-lists.ts fetches and rechecks Google task list choices. See test/google-task-lists.test.ts.
 - §238 worker/tasks provides separate Google Tasks authorization. See test/worker/tasks-auth.test.ts.
@@ -275,3 +275,4 @@ module.
 - §248 src/google-task-lens.ts binds the phone credential to read-only browsing in src/lifecycle/task-columns.ts and hub.ts. See test/google-task-{browse,lens}.test.ts.
 - §§249–251 src/todoist-projects.ts discovers personal projects. src/config.ts isolates the token and src/todoist-account.ts checks the connection generation in Dexie v36. See test/todoist-*.test.ts.
 - §252 src/ui/todoist.tsx owns the phone token editor and offline disconnect. src/ui/store.ts guards activation and cleanup. See test/todoist-ui.test.tsx.
+- §253 src/ui/task-picker.tsx and src/task-choice.ts are shared by Google Tasks and Todoist. See test/todoist-picker.test.ts.
