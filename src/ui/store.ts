@@ -145,7 +145,8 @@ export class AppStore {
     return (
       !this.deletion &&
       settings === this.data.settings &&
-      JSON.stringify(SettingsSchema.parse(saved)) === JSON.stringify(SettingsSchema.parse(settings))
+      JSON.stringify(SettingsSchema.parse(saved)) ===
+        JSON.stringify(SettingsSchema.parse({ ...settings, ...this.startupOverrides }))
     )
   }
   updateVaultConnection(expected: Settings, active: () => boolean, fn: (s: Settings) => Settings) {
@@ -240,12 +241,16 @@ export class AppStore {
     private readonly kv: KeyValueStore,
     readonly db: AppDB,
     initial: AppData,
+    // Compare with persisted values until a successful local write replaces them.
+    // Never use these fields for permission decisions or to construct a write.
+    private startupOverrides: Partial<Pick<Settings, 'memoryConsent' | 'privateMode' | 'debugLog'>>,
   ) {
     this.data = initial
   }
 
   static async open(kv: KeyValueStore, db: AppDB): Promise<AppStore> {
     const saved = await loadSettings(kv)
+    const { memoryConsent, privateMode, debugLog } = saved
     if (
       saved.memoryConsent &&
       (saved.privateMode ||
@@ -260,7 +265,7 @@ export class AppStore {
       listSessions(db),
       db.folders.orderBy('key').toArray(),
     ])
-    return new AppStore(kv, db, { settings, modes, sessions, folders })
+    return new AppStore(kv, db, { settings, modes, sessions, folders }, { memoryConsent, privateMode, debugLog })
   }
 
   get(): AppData {
@@ -289,6 +294,11 @@ export class AppStore {
     const p = this.settingsQueue.then(task)
     this.settingsQueue = p.catch(() => undefined)
     return p
+  }
+
+  private async persistSettings(settings: Settings) {
+    await saveSettings(this.kv, settings)
+    this.startupOverrides = {}
   }
 
   /** `fn` runs against the latest committed settings, after every earlier queued write settled. */
@@ -351,7 +361,7 @@ export class AppStore {
         const id = optOut ? newResetId() : null
         if (id) await this.db.deletion.put({ scope: 'privacy', id })
         if (guard) await guard()
-        await saveSettings(this.kv, next)
+        await this.persistSettings(next)
         if (grant && memoryConsent) {
           const generation = memoryConsent
           await this.db.transaction('rw', this.db.memoryGrants, this.db.deletion, async () => {
@@ -471,7 +481,7 @@ export class AppStore {
         const settings = { ...this.data.settings, activeModeId: modes[0].id }
         // The deletion is committed even if the separate native settings write fails.
         try {
-          await saveSettings(this.kv, settings)
+          await this.persistSettings(settings)
         } catch {
           return 'selectionFailed'
         }
@@ -612,7 +622,7 @@ export class AppStore {
               previous.origin !== next.origin
             )
               throw new ExpiredScreen()
-            await saveSettings(this.kv, { ...settings, [service]: next })
+            await this.persistSettings({ ...settings, [service]: next })
             // Settings identity owns drafts and in-flight work. Only the opaque credential changed.
             settings[service] = next
           }),
@@ -691,6 +701,7 @@ export class AppStore {
           throw new Error(DELETE_FAILURE.changed)
         }
         await finishDeletion(this.kv, this.db, id)
+        this.startupOverrides = {}
         this.deletion = null
         this.prepared = false
       }, true)

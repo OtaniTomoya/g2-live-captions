@@ -2,7 +2,15 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { projectPreferences } from '../src/backup-preferences'
-import { containsStoredKey, credentialFor, loadSettings, redact, saveSettings, withoutKeys } from '../src/config'
+import {
+  containsStoredKey,
+  credentialFor,
+  loadSettings,
+  newResetId,
+  redact,
+  saveSettings,
+  withoutKeys,
+} from '../src/config'
 import { WEBDAV_ORIGINS } from '../src/providers'
 import { $, byText, click, configured, harness, input, ion, memStore, settle, top } from './helpers/ui'
 
@@ -34,6 +42,7 @@ it.each(['default', 'private'] as const)('hides connection setup for %s', async 
 })
 it.each([
   'confirm',
+  'interrupted',
   'unchecked',
   'denied',
   'overwritten',
@@ -44,7 +53,7 @@ it.each([
   'badPassword',
   'offline',
 ] as const)('checks WebDAV settings %s', async (kind) => {
-  const h = await open()
+  const h = await open(kind === 'interrupted' ? configured({ memoryConsent: newResetId() }) : configured())
   let resume!: () => void
   const waiting = new Promise<void>((r) => {
     resume = r
@@ -76,7 +85,7 @@ it.each([
   resume()
   await settle()
   expect(top().textContent).not.toContain(password)
-  if (kind === 'confirm' || kind === 'double') {
+  if (kind === 'confirm' || kind === 'double' || kind === 'interrupted') {
     await vi.waitFor(() => button('WebDAVの接続を解除する'))
     expect((await loadSettings(h.kv)).webdav).toMatchObject({ origin, apiKey: password })
     expect(top().textContent).toContain(name)
@@ -120,4 +129,16 @@ it('keeps connection and credentials out of exports and other providers', async 
   expect(credentialFor({ ...settings.llmProviders[0]!.endpoint, apiKey: password })).toBeNull()
   const other = { ...settings, search: { ...settings.search, tavily: { ...settings.search.tavily, apiKey: password } } }
   await expect(saveSettings(kv, other)).rejects.toThrow()
+})
+
+it('disconnects after interrupted consent without restoring it', async () => {
+  const memoryConsent = newResetId()
+  const h = await open(configured({ webdav, memoryConsent }))
+  expect((await loadSettings(h.kv)).memoryConsent).toBe(memoryConsent)
+  expect(h.store.get().settings.memoryConsent).toBeUndefined()
+  await click(button('WebDAVの接続を解除する'))
+  await click(button('WebDAVの接続を解除'))
+  await vi.waitFor(async () => expect((await loadSettings(h.kv)).webdav).toBeNull())
+  expect((await loadSettings(h.kv)).memoryConsent).toBeUndefined()
+  expect(await h.store.vaultSettingsCurrent(h.store.get().settings)).toBe(true)
 })

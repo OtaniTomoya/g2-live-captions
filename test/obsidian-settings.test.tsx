@@ -2,7 +2,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { loadSettings, saveSettings } from '../src/config'
+import { loadSettings, newResetId, saveSettings } from '../src/config'
 import { OBSIDIAN_ORIGINS } from '../src/providers'
 import { $, byText, click, configured, harness, input, ion, settle, top } from './helpers/ui'
 
@@ -34,6 +34,7 @@ it.each(['default', 'private'] as const)('hides connection setup for %s', async 
 })
 it.each([
   'confirm',
+  'interrupted',
   'unchecked',
   'denied',
   'overwritten',
@@ -45,7 +46,7 @@ it.each([
   'badPassword',
   'offline',
 ] as const)('checks Obsidian Local REST API settings %s', async (kind) => {
-  const h = await open()
+  const h = await open(kind === 'interrupted' ? configured({ memoryConsent: newResetId() }) : configured())
   let resume!: () => void
   const waiting = new Promise<void>((r) => {
     resume = r
@@ -86,7 +87,7 @@ it.each([
     expect(network).toHaveBeenCalledTimes(1)
     expect(await loadSettings(h.kv)).toMatchObject({ privateMode: true, obsidian: null })
   }
-  if (kind === 'confirm' || kind === 'double') {
+  if (kind === 'confirm' || kind === 'double' || kind === 'interrupted') {
     await vi.waitFor(() => button('Obsidian専用の接続を解除する'))
     expect((await loadSettings(h.kv)).obsidian).toMatchObject({ origin, apiKey: password })
     expect(top().textContent).toContain(name)
@@ -185,4 +186,25 @@ it('explains a masked gateway without printing the host', async () => {
   expect(top().textContent).toContain('短いホスト名')
   expect(top().textContent).not.toContain(host)
   expect(top().textContent).not.toContain('Obsidian専用の接続設定')
+})
+
+it('disconnects after interrupted consent without restoring it', async () => {
+  const memoryConsent = newResetId()
+  const h = await open(configured({ obsidian, memoryConsent }))
+  expect((await loadSettings(h.kv)).memoryConsent).toBe(memoryConsent)
+  expect(h.store.get().settings.memoryConsent).toBeUndefined()
+  await click(button('Obsidian専用の接続を解除する'))
+  await click(button('Obsidian専用の接続を解除'))
+  await vi.waitFor(async () => expect((await loadSettings(h.kv)).obsidian).toBeNull())
+  expect((await loadSettings(h.kv)).memoryConsent).toBeUndefined()
+  expect(await h.store.vaultSettingsCurrent(h.store.get().settings)).toBe(true)
+})
+
+it('detects an external consent change even if it matches the normalized state', async () => {
+  const h = await open(configured({ obsidian, memoryConsent: newResetId() }))
+  const normalized = h.store.get().settings
+  expect(normalized.memoryConsent).toBeUndefined()
+  expect(await h.store.vaultSettingsCurrent(normalized)).toBe(true)
+  await saveSettings(h.kv, normalized)
+  expect(await h.store.vaultSettingsCurrent(normalized)).toBe(false)
 })
