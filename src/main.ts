@@ -17,11 +17,11 @@ import {
 import { AppDB } from './db'
 import { startLayout } from './glasses/layout'
 import { GlassesRenderer } from './glasses/renderer'
-import { replaceGoogleTaskAccount } from './google-task-account'
 import { BridgeHost, wireFull } from './host'
 import { loadRestore, type SessionBridge } from './lifecycle/controller'
 import { placeTimeout } from './place'
 import { STATUS_TEXT } from './status'
+import { resetGoogleTasks } from './task-links'
 import { TranslateController } from './translate/controller'
 import { mountApp, showStartup } from './ui/app'
 import { demoSettings, FakeController } from './ui/fake-controller'
@@ -272,14 +272,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         showStartup(root, '設定を初期化しています…')
         try {
           if (!db) throw new Error('missing database')
-          const revision = (await withTimeout(db.googleTasksEpoch.get('current')))?.revision ?? null
-          await withTimeout(
-            Promise.all([
-              db.placeConsent.clear(),
-              db.memoryGrants.clear(),
-              replaceGoogleTaskAccount(db, revision, null, () => true),
-            ]),
-          )
+          await withTimeout(Promise.all([db.placeConsent.clear(), db.memoryGrants.clear(), resetGoogleTasks(db)]))
         } catch {
           db?.close()
           await recovery(root, false)

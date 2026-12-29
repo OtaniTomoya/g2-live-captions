@@ -31,6 +31,23 @@ export type TaskLink = {
   write?: LinkedWrite
 }
 
+async function forgetLinks(db: AppDB, old: Selection) {
+  if (old.pending) await expireOtherPreviews(db, old.service)
+  await db.taskLinks.where('generation').equals(old.generation).delete()
+}
+
+export function resetGoogleTasks(db: AppDB) {
+  return db.transaction('rw', [db.googleTasksEpoch, db.taskSelections, db.taskLinks, db.deletion], async () => {
+    if (await db.deletion.get('all')) throw new TaskExpired()
+    const old = await db.taskSelections.get('google')
+    if (old) {
+      await forgetLinks(db, old)
+      await db.taskSelections.delete('google')
+    }
+    await db.googleTasksEpoch.put({ id: 'current', revision: null })
+  })
+}
+
 export function selectTaskList(
   db: AppDB,
   service: Service,
@@ -43,8 +60,7 @@ export function selectTaskList(
   return db.transaction('rw', [db.taskSelections, db.taskLinks, db.deletion], async () => {
     const old = await db.taskSelections.get(service)
     if (!active() || old?.generation !== previous || (await db.deletion.count())) throw new TaskExpired()
-    if (old?.pending) await expireOtherPreviews(db, service)
-    if (old) await db.taskLinks.where('generation').equals(old.generation).delete()
+    if (old) await forgetLinks(db, old)
     const selection = selected
       ? { ...selected, service, generation: crypto.randomUUID(), importStamp: crypto.randomUUID() }
       : null
