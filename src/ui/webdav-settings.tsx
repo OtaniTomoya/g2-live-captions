@@ -67,12 +67,11 @@ export function WebdavSettings({
           {label + (record ? 'の接続を解除する' : 'の接続設定')}
         </ion-button>
       )}
-      {dav &&
-        editing !== settings &&
+      {editing !== settings &&
         record &&
         origin === record.origin &&
         !settings.privateMode &&
-        !containsCredential(origin, settings) && <GithubAuto dav settings={settings} />}
+        !containsCredential(origin, settings) && <GithubAuto destination={service} settings={settings} />}
     </ion-list>
   )
 }

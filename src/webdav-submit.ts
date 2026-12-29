@@ -1,5 +1,13 @@
 import type { AppDB } from './db'
-import { currentDav, type GithubGrant, stillDav, validDav } from './github-grants'
+import {
+  currentDav,
+  currentObsidian,
+  type GithubGrant,
+  stillDav,
+  stillObsidian,
+  validDav,
+  validObsidian,
+} from './github-grants'
 import { type VaultNote, type VaultOwner, vaultMarkdown } from './vault'
 import { reservedDelivery } from './vault-reservation'
 import { obsidian, webdav } from './webdav'
@@ -15,7 +23,11 @@ type Request = VaultOwner & {
   readOnly: boolean
 }
 export async function submitWebdav(db: AppDB, request: Request, service: 'webdav' | 'obsidian' = 'webdav') {
-  if (service === 'obsidian' && request.grant) return 'cancelled' as const
+  const obs = service === 'obsidian'
+  const grants = obs ? db.obsGrants : db.davGrants
+  const epochs = obs ? db.obsEpoch : db.davEpoch
+  const bound = obs ? currentObsidian : currentDav
+  const outcome = obs ? 'obsOutcome' : 'davOutcome'
   const { note, settings, markdown, revision, verify, signal, readOnly, grant } = request
   const connection = settings[service]
   const active = () => !signal.aborted && request.active() && !settings.privateMode && settings[service] === connection
@@ -38,40 +50,37 @@ export async function submitWebdav(db: AppDB, request: Request, service: 'webdav
     vaultMarkdown(saved, settings) === markdown &&
     active()
   const deliver = async (attempt: string) => {
-    const current = async () => {
+    const checkPermission = async () => {
       if (!active() || !(await verify())) return false
-      if (grant && !(await stillDav(db, grant, request))) return false
-      return db.transaction(
-        'r',
-        [db.deletion, db.vault, db.sessions, db.modes, db.davEpoch, db.davGrants],
-        async () => {
-          if (grant) {
-            const row = await db.sessions.get(note.sessionId)
-            const stored = await db.davGrants.get(grant.mode)
-            if (
-              !row ||
-              row.modeId !== grant.mode ||
-              row.vaultOutcome !== 'saved' ||
-              row.davOutcome !== 'unconfirmed' ||
-              row.saveIncomplete ||
-              row.gaps.length > 0 ||
-              note.incomplete ||
-              row.imported ||
-              row.mergeId ||
-              row.transcriptRevision ||
-              row.endedAt === null ||
-              !stored ||
-              stored.consent !== grant.consent ||
-              stored.target !== grant.target ||
-              !validDav(stored, await db.modes.get(grant.mode), settings) ||
-              !(await currentDav(db, grant))
-            )
-              return false
-          }
-          return !(await db.deletion.count()) && valid(await db.vault.get(note.id), attempt)
-        },
-      )
+      if (grant && !(await (service === 'obsidian' ? stillObsidian : stillDav)(db, grant, request))) return false
+      return db.transaction('r', [db.deletion, db.vault, db.sessions, db.modes, epochs, grants], async () => {
+        if (grant) {
+          const row = await db.sessions.get(note.sessionId)
+          const stored = await grants.get(grant.mode)
+          if (
+            !row ||
+            row.modeId !== grant.mode ||
+            row.vaultOutcome !== 'saved' ||
+            row[outcome] !== 'unconfirmed' ||
+            row.saveIncomplete ||
+            row.gaps.length > 0 ||
+            note.incomplete ||
+            row.imported ||
+            row.mergeId ||
+            row.transcriptRevision ||
+            row.endedAt === null ||
+            !stored ||
+            stored.consent !== grant.consent ||
+            stored.target !== grant.target ||
+            !(obs ? validObsidian : validDav)(stored, await db.modes.get(grant.mode), settings) ||
+            !(await bound(db, grant))
+          )
+            return false
+        }
+        return !(await db.deletion.count()) && valid(await db.vault.get(note.id), attempt)
+      })
     }
+    const current = grant ? () => checkPermission().catch(() => false) : checkPermission
     const result = await (service === 'webdav' ? webdav : obsidian)({
       automatic: !!grant,
       kind: 'note',
@@ -88,10 +97,10 @@ export async function submitWebdav(db: AppDB, request: Request, service: 'webdav
     // Invalidate before recording the refusal, even if the note was deleted.
     if (grant && (result === 'access' || result === 'conflict' || result === 'unsafe')) {
       try {
-        const suspension = await db.transaction('rw', db.davGrants, db.davEpoch, db.deletion, async () => {
-          if ((await db.deletion.count()) || !(await currentDav(db, grant))) return 'skipped' as const
-          await db.davEpoch.put({ id: 'current', revision: null })
-          await db.davGrants.clear()
+        const suspension = await db.transaction('rw', grants, epochs, db.deletion, async () => {
+          if ((await db.deletion.count()) || !(await bound(db, grant))) return 'skipped' as const
+          await epochs.put({ id: 'current', revision: null })
+          await grants.clear()
           return 'paused' as const
         })
         request.onSuspension?.(suspension)
@@ -141,23 +150,34 @@ export async function deliverDav(
   note: VaultNote | undefined,
   owner: VaultOwner & { verify: () => Promise<boolean> },
   signal: AbortSignal,
+  service: 'webdav' | 'obsidian' = 'webdav',
 ) {
+  const outcome = service === 'obsidian' ? 'obsOutcome' : 'davOutcome'
   let stopped: 'paused' | 'pauseFailed' | 'skipped' | undefined
   const markdown = note && vaultMarkdown(note, owner.settings)
   const result =
-    note && !note.incomplete && markdown && !note.webdav && note.sessionId === id && (await stillDav(db, grant, owner))
-      ? await submitWebdav(db, {
-          ...owner,
-          onSuspension: (value) => {
-            stopped = value
+    note &&
+    !note.incomplete &&
+    markdown &&
+    !note[service] &&
+    note.sessionId === id &&
+    (await (service === 'obsidian' ? stillObsidian : stillDav)(db, grant, owner))
+      ? await submitWebdav(
+          db,
+          {
+            ...owner,
+            onSuspension: (value) => {
+              stopped = value
+            },
+            grant,
+            note,
+            markdown,
+            revision: grant.connection,
+            signal,
+            readOnly: false,
           },
-          grant,
-          note,
-          markdown,
-          revision: grant.connection,
-          signal,
-          readOnly: false,
-        })
+          service,
+        )
       : 'cancelled'
   const davOutcome: NonNullable<import('./db').SessionRow['davOutcome']> =
     stopped ??
@@ -169,7 +189,7 @@ export async function deliverDav(
           ? 'skipped'
           : 'failed')
   await db.transaction('rw', db.sessions, db.deletion, async () => {
-    if (!(await db.deletion.count()) && (await db.sessions.get(id))?.davOutcome === 'unconfirmed')
-      await db.sessions.update(id, { davOutcome })
+    if (!(await db.deletion.count()) && (await db.sessions.get(id))?.[outcome] === 'unconfirmed')
+      await db.sessions.update(id, { [outcome]: davOutcome })
   })
 }

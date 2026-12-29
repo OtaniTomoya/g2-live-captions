@@ -185,7 +185,7 @@ export async function sendGithubNote(input: Delivery): Promise<Failure | 'create
     const sha = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
     const content = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''))
     const body = JSON.stringify({ branch: target.branch, message: 'Add Markdown note', content })
-    const current = async () => {
+    const checkPermission = async () => {
       if (input.automatic && !(await abortable(input.automatic.verify(), api.deadline))) return false
       return abortable(
         db.transaction(
@@ -231,6 +231,7 @@ export async function sendGithubNote(input: Delivery): Promise<Failure | 'create
         api.deadline,
       )
     }
+    const current = input.automatic ? () => checkPermission().catch(() => false) : checkPermission
     if (!(await current())) return 'cancelled'
     await api.initialized(target.branch)
     const actual = await api.inspect()

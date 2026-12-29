@@ -61,7 +61,7 @@ export async function reservedDelivery<S extends Service>(db: AppDB, request: Re
         return valid && count === 1
       })
       .catch(() => false)
-    if (automatic && (status === 'unsafe' || status === 'access' || (service === 'webdav' && status === 'conflict')))
+    if (automatic && (status === 'unsafe' || status === 'access' || (service !== 'github' && status === 'conflict')))
       return status
     return recorded ? status : ('unknown' as const)
   } catch {

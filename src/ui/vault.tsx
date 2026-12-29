@@ -36,6 +36,22 @@ export function VaultExport({ session }: { session: SessionRow }) {
   const result = session.vaultOutcome
   return (
     <>
+      {session.obsOutcome && (
+        <Hint>
+          Obsidianへの自動送信　
+          {
+            {
+              verified: '保存して内容を確認しました。',
+              skipped: '送信を見送りました。',
+              failed: '送信できませんでした。接続と許可を確認してください。',
+              paused:
+                'アクセス拒否、同名ファイル、または安全を確認できないため、この接続の自動送信を停止しました。保存先を確認してから接続し直してください。',
+              pauseFailed: '自動送信の停止を確認できません。次の会話の前にObsidianの接続を解除してください。',
+              unconfirmed: '結果を確認できていません。保管庫で内容を照合してください。',
+            }[session.obsOutcome]
+          }
+        </Hint>
+      )}
       {session.davOutcome && (
         <Hint>
           WebDAVへの自動送信　

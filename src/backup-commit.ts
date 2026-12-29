@@ -41,6 +41,7 @@ export async function restoreDatabase(
         switch (table.name) {
           case 'usage':
           case 'noteEpoch':
+          case 'obsEpoch':
           case 'davEpoch':
           case 'githubEpoch':
           case 'voiceClock':

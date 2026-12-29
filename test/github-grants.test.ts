@@ -91,7 +91,7 @@ it('requires the same permission from before start through dispatch', async () =
   const stored = (await db.modes.get(mode.id))!
   await authorizeGithub(db, stored, undefined, owner)
   const grant = (await db.githubGrants.get(mode.id))!
-  expect(await captureGithub(db, stored, settings, grant.grantedAt)).toBeUndefined()
+  expect(await captureGithub(db, stored, settings, grant.grantedAt)).toBeNull()
   expect(await captureGithub(db, stored, settings, grant.grantedAt + 1)).toEqual(grant)
   expect(await stillAuthorized(db, grant, owner)).toBe(true)
   await authorizeGithub(db, stored, grant.consent, owner)
