@@ -904,3 +904,21 @@ it.each(['email', 'group', 'denied', 'exit', 'voice', 'failure'])(
     }
   },
 )
+it('distinguishes peers named self and shows the date in a manual draft', async () => {
+  const { mock } = await open()
+  const get = mock.getMockImplementation()!
+  const sent_at = '2026-01-01T08:30:00Z'
+  mock.mockImplementation(async (url, init) =>
+    url.includes('messages?')
+      ? Response.json({
+          messages: [{ ...message, sent_at, sender: { is_me: false, name: '自分' } }],
+          next_cursor: null,
+        })
+      : get(url, init),
+  )
+  await click($('ion-item[button]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('下書きのみ'))
+  await click(replyButton('下書きのみ'))
+  expect(top().textContent).toContain('相手（自分）')
+  expect(top().textContent).toContain(new Date(sent_at).toLocaleString('ja-JP'))
+})

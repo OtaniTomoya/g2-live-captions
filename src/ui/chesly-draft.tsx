@@ -61,7 +61,9 @@ export function ManualDraft({ source, chat, original, cancel }: Props) {
             {chat.name || '名称なし'} ・ {chat.id}
           </h2>
           <p>
-            {chat.network} ・ {chat.account_id} ・ {original.sender.name || '送信者不明'}
+            {chat.network} ・ {chat.account_id} ・ 相手（{original.sender.name || '送信者不明'}） ・{' '}
+            {original.at ? new Date(original.at).toLocaleString('ja-JP') : '日時不明'}
+            {original.edited ? '（編集済み）' : ''}
             {original.truncated ? '（一部省略）' : ''}
           </p>
           <div style={{ whiteSpace: 'pre-wrap' }}>{original.text}</div>
