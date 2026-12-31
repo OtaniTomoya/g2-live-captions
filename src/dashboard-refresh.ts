@@ -9,7 +9,7 @@ import {
   revokeDashboard,
 } from './dashboard-permission'
 import type { DashboardStorage } from './dashboard-storage'
-import type { AppDB } from './db'
+import { type AppDB, localDay } from './db'
 
 export function watchDashboard(
   db: AppDB,
@@ -100,7 +100,12 @@ export function watchDashboard(
   function publicationKey(value: { grant: Extract<DashboardPermission, { state: 'active' }>; key: string }) {
     const id = value.grant.calendar
     if (!id || id !== settings.calendar?.generation) return value.key
-    return JSON.stringify([value.key, agenda?.dashboardStart(id, Date.now()), new Date().getTimezoneOffset()])
+    return JSON.stringify([
+      value.key,
+      agenda?.dashboardStart(id, Date.now()),
+      localDay(Date.now()),
+      new Date().getTimezoneOffset(),
+    ])
   }
   const sub = liveQuery(projection).subscribe({
     next: (value) => {
@@ -121,7 +126,7 @@ export function watchDashboard(
     },
   })
   const off = agenda?.subscribe(() => {
-    if (!current() || !latest?.grant?.calendar || last === publicationKey(latest)) return
+    if (!current() || !latest?.grant?.calendar || (!running && last === publicationKey(latest))) return
     queued = true
     void drain()
   })
