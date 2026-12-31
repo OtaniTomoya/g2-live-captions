@@ -317,3 +317,4 @@ module.
 - §298 src/digest-client.ts private service inspection and delivery. src/digest-wire.ts shares title, key and morning rules with worker/digest. See test/digest-client.test.ts.
 - §299 src/digest-ledger.ts stores local morning authorization and one reservation in Dexie v42. See test/digest-ledger.test.ts and test/backup-commit.test.ts.
 - §300 src/config.ts and src/ui/store.ts persist the native digest connection and revoke stale authorization. See test/digest-settings.test.ts.
+- §301 runDigest in src/chesly-run.ts shares bounded extraction with runDaily and posts only validated action titles. Tests in test/chesly-run.test.ts.
