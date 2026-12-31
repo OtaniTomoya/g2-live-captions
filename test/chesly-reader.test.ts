@@ -511,3 +511,71 @@ it('retains only eligible labels and permits a clock tick without changing meeti
   cancelOffer(agenda)
   vi.restoreAllMocks()
 })
+
+it.each(['phone', 'live', 'discard', 'exit', 'cancel', 'preset', 'tasks'])(
+  'holds dictated thread questions for explicit review: %s',
+  async (kind) => {
+    const live = kind === 'live'
+    const { h, mock } = await open(live)
+    const ask = vi.fn().mockResolvedValue({ turn: { question: '修正後', answer: { text: '回答です' } } })
+    h.env.controller.askPhone = ask
+    let finish!: () => void
+    const result = new Promise<{ text: string }>((resolve) => {
+      finish = () => resolve({ text: '聞き取り結果' })
+    })
+    const cancel = vi.fn()
+    const voice = vi.fn(() => ({ finish, cancel, result }))
+    h.env.controller.dictatePhone = voice
+    h.env.controller.dictate = voice
+    await click($('ion-item[button]'))
+    await vi.waitFor(() => expect(top().textContent).toContain(message.text))
+    const count = mock.mock.calls.length
+    await click(
+      byText(
+        kind === 'tasks' ? 'やることの候補を探す' : kind === 'preset' ? '会議前に本文を要約' : '本文を選んで質問',
+        'ion-button',
+      ),
+    )
+    if (kind === 'tasks') {
+      expect(top().querySelector('[data-testid=begin-voice]')).toBeNull()
+      return
+    }
+    const begin = $('[data-testid=begin-voice]')
+    await click(begin)
+    expect(voice).not.toHaveBeenCalled()
+    await ion($('ion-checkbox'), 'ionChange', { checked: true })
+    const field = $('ion-textarea[label="本文への質問"]')
+    await input(field, '元の質問')
+    await click(begin)
+    if (live) expect(voice).toHaveBeenCalledWith(h.controller.getState().live!.id, 'phone')
+    else expect(voice).toHaveBeenCalledWith()
+    expect(voice).toHaveBeenCalledOnce()
+    if (kind === 'exit' || kind === 'cancel') {
+      if (kind === 'exit') window.dispatchEvent(new Event('pagehide'))
+      else await click(byText('質問をやめる', 'ion-button'))
+      await settle()
+      expect(cancel).toHaveBeenCalledOnce()
+      finish()
+      await settle()
+      expect(top().textContent).not.toContain('聞き取り結果')
+      expect(ask).not.toHaveBeenCalled()
+      return
+    }
+    await click(byText('話し終えた', 'ion-button'))
+    await vi.waitFor(() => expect(top().textContent).toContain('聞き取り結果'))
+    await click(byText('送信内容を確認', 'ion-button'))
+    expect(top().textContent).not.toContain('この内容でAIに質問')
+    await ion($('ion-checkbox'), 'ionChange', { checked: false })
+    await click(kind === 'discard' ? byText('破棄', 'ion-button') : $('[data-testid=use-voice]'))
+    expect((field as HTMLIonTextareaElement).value).toBe(kind === 'discard' ? '元の質問' : '聞き取り結果')
+    await input(field, '修正後')
+    await click(byText('送信内容を確認', 'ion-button'))
+    expect(top().textContent).toContain('修正後')
+    expect(top().textContent).toContain(message.text)
+    expect(ask).not.toHaveBeenCalled()
+    expect(mock).toHaveBeenCalledTimes(count)
+    await click(byText('この内容でAIに質問', 'ion-button'))
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce())
+    expect(ask.mock.calls[0]?.[0].question).toBe('修正後')
+  },
+)

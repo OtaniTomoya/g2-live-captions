@@ -13,7 +13,7 @@ export function EditorVoice({
   useText,
   listening,
 }: {
-  field?: 'question' | 'task'
+  field?: 'question' | 'task' | 'inbox'
   playing?: boolean
   disabled: boolean
   useText: (text: string) => void
@@ -54,7 +54,7 @@ export function VoiceInput({
   mic?: 'glasses' | 'phone'
   listening?: (busy: boolean) => void
   id?: string | undefined
-  field: 'question' | 'guidance' | 'task'
+  field: 'question' | 'guidance' | 'task' | 'inbox'
   disabled?: boolean
   useText: (text: string) => void
 }) {
@@ -113,14 +113,15 @@ export function VoiceInput({
       reset()
     }
   }, [id, env, settings, disabled])
+  const hold = field === 'task' || field === 'inbox'
   const discard = () => {
     set('')
-    if (field === 'task') listening?.(false)
+    if (hold) listening?.(false)
   }
   const begin = async () => {
     if (pending.current || playing || disabled || !ready()) return
     report('')
-    if (field !== 'task') set('')
+    if (!hold) set('')
     if (env.store.get().settings !== settings) return
     const job =
       id === undefined
@@ -141,7 +142,7 @@ export function VoiceInput({
     pending.current = undefined
     const visible = !!ready()
     setBusy(false)
-    listening?.(field === 'task' && visible && ('text' in result || !!draft))
+    listening?.(hold && visible && ('text' in result || !!draft))
     if (!visible) return
     if ('text' in result) set(result.text)
     else report(result.error)
@@ -210,7 +211,7 @@ export function VoiceInput({
               ? '話し直す'
               : field === 'task'
                 ? 'やることを音声入力'
-                : field === 'question'
+                : field === 'question' || field === 'inbox'
                   ? '質問を音声入力'
                   : '指示を音声入力'}
           </ion-button>
