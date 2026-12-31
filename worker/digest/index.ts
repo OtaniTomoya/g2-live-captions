@@ -1,24 +1,11 @@
 import type { DurableObjectState } from '@cloudflare/workers-types'
 import { z } from 'zod'
-import { longToken, scriptContainsSecret } from '../../src/secret-formats'
+import { digestKey as key, morningDay, digestTitle as title } from '../../src/digest-wire'
 import { type MailEnv, mailPin, mailRoute } from '../mail'
 
 export interface Env extends MailEnv {
   ZONE: string
 }
-const key = z.string().regex(/^g2dg_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)
-const title = z
-  .string()
-  .min(1)
-  .max(160)
-  .refine(
-    (t) =>
-      t === t.trim() &&
-      Array.from(t).length <= 80 &&
-      !/[\p{C}\p{Zl}\p{Zp}]/u.test(t) &&
-      !scriptContainsSecret(t) &&
-      t.normalize('NFKC').search(longToken) < 0,
-  )
 const command = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('inspect') }),
   z.strictObject({
@@ -39,17 +26,7 @@ const fingerprint = (env: Env) => {
 export default mailRoute('/digest', key, command, fingerprint, true)
 function fresh(cmd: Delivery, zone: string, now: number) {
   if (Math.abs(now - Number(cmd.issued)) > 60000) return false
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: zone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(now)
-  const part = (name: string) => parts.find((p) => p.type === name)?.value
-  const hour = Number(part('hour'))
-  return hour >= 6 && hour < 12 && cmd.day === [part('year'), part('month'), part('day')].join('-')
+  return cmd.day === morningDay(zone, now)
 }
 export async function deliver(env: MailEnv, cmd: Delivery) {
   const lines = [
