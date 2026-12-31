@@ -312,3 +312,4 @@ module.
 - §293 src/task-due.ts shares the §101 reminder renderer via src/reminders.ts. Dexie v41 indexes task deadlines. See test/task-due.test.ts.
 - §294 src/ui/chesly-ask.tsx manual meeting preparation reuses §286. See test/chesly-reader.test.ts.
 - §295 src/ui/chesly-match.tsx compares visible direct chats locally via src/calendar.ts. src/agenda.ts signals the idle card in src/lifecycle/briefs.ts. See test/chesly-reader.test.ts.
+- §296 src/ui/chesly-offer.ts owns foreground-only meeting suggestion lifetime, with Home/Today controls in src/ui/agenda.tsx. See test/chesly-reader.test.ts.
