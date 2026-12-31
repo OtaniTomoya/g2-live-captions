@@ -35,15 +35,33 @@ export function ManualDraft({ source, chat, original, cancel }: Props) {
     copying.current = true
     wait(true)
     say('')
-    try {
+    let denied = false
+    const checkedText = async () => {
       if (!(await source.verify()) || !current() || !validReplyText(preview, source.settings)) {
-        say('許可を確認できません。受信箱を開き直してください。')
-        return
+        denied = true
+        throw new Error('permission')
       }
-      await navigator.clipboard.writeText(preview)
+      return preview
+    }
+    try {
+      const clipboard = navigator.clipboard
+      if (typeof ClipboardItem === 'function' && typeof clipboard.write === 'function') {
+        // WebKit needs the write call itself to run in the original tap.
+        const data = checkedText().then((value) => new Blob([value], { type: 'text/plain' }))
+        // The browser can reject the write without consuming the item.
+        void data.catch(() => {})
+        await clipboard.write([new ClipboardItem({ 'text/plain': data })])
+      } else {
+        await clipboard.writeText(await checkedText())
+      }
       if (current()) done(true)
     } catch {
-      if (current()) say('コピーできませんでした。端末のクリップボード権限を確認してください。')
+      if (current())
+        say(
+          denied
+            ? '許可を確認できません。受信箱を開き直してください。'
+            : 'コピーできませんでした。端末のクリップボード権限を確認してください。',
+        )
     } finally {
       copying.current = false
       wait(false)

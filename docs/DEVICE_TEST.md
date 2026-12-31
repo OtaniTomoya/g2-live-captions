@@ -1537,3 +1537,4 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 ### §308 Local group and email drafts
 - Check read-only email and full-access group. Verify dictated text needs review, editing invalidates preview, clipboard receives only the draft, denial reports failure, background clears draft and no send occurs.
+- On iOS verify that a single tap copies the reviewed text across asynchronous permission checks. Deny access or hide the page during verification and confirm the draft never reaches the clipboard.

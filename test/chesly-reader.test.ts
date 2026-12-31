@@ -922,3 +922,53 @@ it('distinguishes peers named self and shows the date in a manual draft', async 
   expect(top().textContent).toContain('相手（自分）')
   expect(top().textContent).toContain(new Date(sent_at).toLocaleString('ja-JP'))
 })
+
+it.each(['allowed', 'revoked', 'hidden', 'rejected'])(
+  'starts clipboard write during tap, gates draft data: %s',
+  async (kind) => {
+    const { h } = await open()
+    await click($('ion-item[button]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('下書きのみ'))
+    await click(replyButton('下書きのみ'))
+    await input($('ion-textarea[label="返信の下書き"]'), '確認済み')
+    await click(replyButton('コピー内容を確認'))
+    let release!: (ok: boolean) => void
+    const check = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    vi.spyOn(h.env.store, 'verifyChesly').mockReturnValueOnce(check)
+    class Item {
+      constructor(readonly data: Record<string, Promise<Blob>>) {}
+    }
+    vi.stubGlobal('ClipboardItem', Item)
+    let tapping = true
+    const received = vi.fn()
+    const write = vi.fn(async ([item]: Item[]) => {
+      if (!tapping || kind === 'rejected') throw Error('NotAllowedError')
+      const blob = await item!.data['text/plain']!
+      received(await blob.text())
+    })
+    const prior = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write } })
+    try {
+      const button = replyButton('下書きだけをコピー')
+      button.click()
+      button.click()
+      tapping = false
+      await settle()
+      expect(write).toHaveBeenCalledOnce()
+      expect(received).not.toHaveBeenCalled()
+      if (kind === 'hidden') window.dispatchEvent(new Event('pagehide'))
+      release(kind === 'allowed' || kind === 'hidden')
+      await settle()
+      if (kind === 'allowed') await vi.waitFor(() => expect(received).toHaveBeenCalledExactlyOnceWith('確認済み'))
+      else expect(received).not.toHaveBeenCalled()
+      if (kind === 'revoked') expect(top().textContent).toContain('許可を確認できません')
+      if (kind === 'rejected') expect(top().textContent).toContain('コピーできません')
+    } finally {
+      release(false)
+      if (prior) Object.defineProperty(navigator, 'clipboard', prior)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  },
+)
