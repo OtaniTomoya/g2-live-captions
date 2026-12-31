@@ -15,7 +15,7 @@ afterEach(async () => {
   vi.useRealTimers()
   await db.delete()
 })
-async function setup() {
+async function setup(spoken = '取引先。') {
   db = new AppDB(crypto.randomUUID())
   await db.open()
   const owner = { user: 'usr_test', key: 'key_demo', scope: 'read' as const }
@@ -62,6 +62,9 @@ async function setup() {
   const exit = vi.fn()
   const frames: string[] = []
   const verify = vi.fn(async () => true)
+  const start = vi.fn(async () => true)
+  const stop = vi.fn(async () => true)
+  const shutdown = vi.fn(async () => {})
   reader = new InboxReader(
     { db, getSettings: () => settings, settingsCurrent: verify },
     (f) => {
@@ -74,10 +77,22 @@ async function setup() {
       frames.push(f.text.main!)
     },
     exit,
+    {
+      available: () => true,
+      start,
+      stop,
+      create: (_, emit) => ({
+        start: async () => emit({ type: 'final', text: spoken, speaker: 'self', startMs: 0, endMs: 1 }),
+        restart: async () => {},
+        stop: shutdown,
+        droppedFrames: 0,
+        push: () => {},
+      }),
+    },
   )
   const tap = () => reader.input({ kind: 'click' })
   const shows = (s: string) => vi.waitFor(() => expect(frames.at(-1)).toContain(s))
-  return { settings, exit, frames, mock, verify, tap, shows, chat, message, inbox }
+  return { start, stop, shutdown, settings, exit, frames, mock, verify, tap, shows, chat, message, inbox }
 }
 it('selects each level explicitly, pages locally, and never posts or shows URLs', async () => {
   const { mock, frames, tap, shows, settings } = await setup()
@@ -205,4 +220,61 @@ it('reports a changed chat and returns to a fresh prompt without fetching', asyn
   expect(exit).not.toHaveBeenCalled()
   expect(mock).toHaveBeenCalledTimes(count)
   expect(mock.mock.calls.some(([url]) => url.includes('/messages'))).toBe(false)
+})
+async function filterPrompt(text?: string) {
+  const a = await setup(text)
+  reader.open()
+  a.tap()
+  await a.shows('連絡先')
+  a.tap()
+  await a.shows('取引先')
+  reader.input({ kind: 'scrollUp' })
+  await a.shows('音声認識先')
+  expect(a.start).not.toHaveBeenCalled()
+  return a
+}
+it.each(['取引先。', 'ＣＨＡＴ＿ＯＮＥ！'])(
+  'requires separate filter and message confirmation for %s',
+  async (text) => {
+    const { tap, shows, mock, stop, shutdown } = await filterPrompt(text)
+    tap()
+    await shows('録音中')
+    tap()
+    await shows('1件')
+    expect(stop).toHaveBeenCalledOnce()
+    expect(shutdown).toHaveBeenCalledOnce()
+    tap()
+    await shows('タップで本文')
+    expect(mock).toHaveBeenCalledTimes(5)
+    reader.input({ kind: 'doubleClick' })
+    await shows('上 音声検索')
+  },
+)
+it.each(['別人', 'https://example.org', '名前'.repeat(50)])(
+  'does not open on missing or unsafe query %s',
+  async (text) => {
+    const { tap, shows, mock } = await filterPrompt(text)
+    tap()
+    await shows('録音中')
+    tap()
+    await shows(text === '別人' ? '0件' : '短い検索語')
+    tap()
+    expect(mock).toHaveBeenCalledTimes(5)
+  },
+)
+it('cancels active search on pagehide', async () => {
+  const { tap, shows, stop, shutdown, exit } = await filterPrompt()
+  tap()
+  await shows('録音中')
+  window.dispatchEvent(new Event('pagehide'))
+  expect(exit).toHaveBeenCalledOnce()
+  expect(stop).toHaveBeenCalledOnce()
+  expect(shutdown).toHaveBeenCalledOnce()
+})
+it('checks persisted permission before capture', async () => {
+  const { tap, verify, start, exit } = await filterPrompt()
+  verify.mockResolvedValue(false)
+  tap()
+  await vi.waitFor(() => expect(exit).toHaveBeenCalledOnce())
+  expect(start).not.toHaveBeenCalled()
 })

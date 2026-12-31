@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { type Discovery, discoverChesly, listCheslyChats, listCheslyMessages } from '../chesly'
 import { queryInbox } from '../chesly-inboxes'
 import type { Chat, chatPage, messagePage } from '../chesly-messages'
+import { filterChats, spokenFilter } from '../chesly-messages'
 import type { Settings } from '../config'
 import { ThreadAsk } from './chesly-ask'
 import { currentInbox } from './chesly-grant'
@@ -11,7 +12,6 @@ import { cancelOffer } from './chesly-offer'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { EditorVoice } from './dictation'
 import { useEnv } from './env'
-import { searchKey } from './merged'
 import { useExport } from './use-export'
 
 type Account = Extract<Discovery, { accounts: unknown }>['accounts'][number]
@@ -282,9 +282,7 @@ function ChatList({
     </Hint>
   )
 
-  const key = (s: string) => searchKey(s).replace(/\s/gu, '')
-  const needle = key(query)
-  const results = rows.filter((c) => !needle || key(c.name ?? '').includes(needle) || key(c.id).includes(needle))
+  const results = filterChats(rows, query)
   const update = (text: string) => {
     if (current()) setQuery(text)
   }
@@ -312,15 +310,7 @@ function ChatList({
       <EditorVoice
         field="chat-filter"
         disabled={false}
-        useText={(text) =>
-          update(
-            text
-              .normalize('NFKC')
-              .trim()
-              .replace(/[。.!?]+$/u, '')
-              .trim() || text,
-          )
-        }
+        useText={(text) => update(spokenFilter(text))}
         listening={(v) => {
           locked.current = v
           setHeld(v)

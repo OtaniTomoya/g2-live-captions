@@ -648,6 +648,7 @@ export class LifecycleController implements AppController {
             this.dictation.push(f)
             return
           }
+          if (this.reader instanceof InboxReader) return this.reader.push(f)
           if (this.askTile) return this.askTile.push(f)
           if (this.run?.archive) {
             const last = this.run.archiveLastFrame
@@ -3086,6 +3087,7 @@ export class LifecycleController implements AppController {
 
   private onMicState(s: MicState): void {
     if (s.kind === 'noAudio' || s.kind === 'error') this.phoneCapture?.cancel('スマホのマイクを確認してください。')
+    if (s.kind === 'noAudio' && this.reader instanceof InboxReader) this.reader.micFailed()
     if (s.kind === 'noAudio') this.askTile?.micFailed()
     if (s.kind !== 'on') this.closeTab()
     if (s.kind !== 'on') this.dictation?.cancel()
@@ -4260,6 +4262,25 @@ export class LifecycleController implements AppController {
                   this.d,
                   (f) => this.renderer.show(f),
                   () => this.closeReader(),
+                  {
+                    create: this.sttFactory,
+                    available: () =>
+                      !this.away &&
+                      !this.hubBackground &&
+                      !this.hubSuspended &&
+                      !this.disposed &&
+                      !this.d.savingMic?.() &&
+                      !this.d.savingAI?.() &&
+                      !this.speech.stopping &&
+                      this.audio.current.kind === 'off' &&
+                      !this.d.translation?.active() &&
+                      !this.startHolds,
+                    start: () => this.audio.start('glasses'),
+                    stop: async () => {
+                      await this.speech.stop(this.audio)
+                      return this.audio.current.kind === 'off'
+                    },
+                  },
                 )
               : new VaultReader(
                   this.d.db,
