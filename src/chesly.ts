@@ -170,9 +170,13 @@ async function readInbox<T>(
     return { error: source.signal.aborted ? 'cancelled' : 'unavailable' }
   }
 }
-export function listCheslyChats(source: ReadSource) {
+export function listCheslyChats(source: ReadSource, cursor?: string) {
   return readInbox<ReturnType<typeof chatPage>>(source, async ({ get, unsafe }, inbox) => {
     const query = new URLSearchParams({ account_id: inbox.id, network: inbox.network, archived: 'false', limit: '50' })
+    if (cursor !== undefined) {
+      if (!cursor || cursor.length > 2048 || unsafe(cursor)) return { error: 'unsafe' }
+      query.set('cursor', cursor)
+    }
     const r = await get('/v1/chats?' + query, 262144)
     if (r.error) return { error: r.error }
     return { data: chatPage(r.data, inbox, unsafe) }

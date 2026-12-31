@@ -17,7 +17,7 @@ import { useExport } from './use-export'
 type Account = Extract<Discovery, { accounts: unknown }>['accounts'][number]
 type View =
   | { accounts: Account[] }
-  | { account: Account; page: ReturnType<typeof chatPage> }
+  | { account: Account; number: number; filter: string; page: ReturnType<typeof chatPage> }
   | { account: Account; chat: Chat; page: Awaited<ReturnType<typeof messagePage>> }
 const errors = {
   access: 'キーと読み取り権限を確認してください。',
@@ -92,7 +92,7 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
       window.clearTimeout(timer)
     }
   }, [signal])
-  async function load(account?: Account, chat?: Chat) {
+  async function load(account?: Account, chat?: Chat, more?: { cursor: string; number: number; filter: string }) {
     if (!current() || !linked) return lock()
     if (running.current) return
     running.current = true
@@ -121,10 +121,10 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
         if ('error' in result) return say(errors[result.error])
         show({ account, chat, page: result.data })
       } else {
-        const result = await listCheslyChats(source)
+        const result = await listCheslyChats(source, more?.cursor)
         if (!current()) return lock()
         if ('error' in result) return say(errors[result.error])
-        show({ account, page: result.data })
+        show({ account, page: result.data, number: more?.number ?? 1, filter: more?.filter ?? '' })
       }
     } catch {
       if (current()) say(errors.unavailable)
@@ -185,7 +185,14 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
                       <Hint>
                         この一覧を開いている間だけ、予定の参加者と端末内で表示名を照合できます。予定情報は保存・送信しません。グラスの会議カードにも候補の有無を反映します。
                       </Hint>
-                      <ion-button expand="block" fill="outline" onClick={() => match(!matching)}>
+                      <ion-button
+                        expand="block"
+                        fill="outline"
+                        onClick={() => {
+                          show({ ...view, filter: '' })
+                          match(!matching)
+                        }}
+                      >
                         {matching ? '照合をやめる' : '会議前の照合を有効にする'}
                       </ion-button>
                     </>
@@ -199,12 +206,28 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
                       open={(c) => void load(view.account, c)}
                     />
                   ) : (
-                    <ChatList rows={view.page.rows} current={current} open={(chat) => void load(view.account, chat)} />
+                    <ChatList
+                      number={view.number}
+                      initial={view.filter}
+                      next={
+                        view.page.next
+                          ? (filter) =>
+                              void load(view.account, undefined, {
+                                cursor: view.page.next!,
+                                number: view.number + 1,
+                                filter,
+                              })
+                          : undefined
+                      }
+                      rows={view.page.rows}
+                      current={current}
+                      open={(chat) => void load(view.account, chat)}
+                    />
                   )}
                 </>
               )}
               {!view.page.rows.length && <Hint>表示できる項目がありません。</Hint>}
-              {(view.page.more || view.page.excluded) && (
+              {((view.page.more && ('chat' in view || matching)) || view.page.excluded) && (
                 <Hint>表示していない項目があります。続きは Chesly で確認してください。</Hint>
               )}
             </>
@@ -221,11 +244,43 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
   )
 }
 
-function ChatList({ rows, current, open }: { rows: Chat[]; current: () => boolean; open: (chat: Chat) => void }) {
-  const [query, setQuery] = useState('')
+function ChatList({
+  number,
+  initial,
+  next,
+  rows,
+  current,
+  open,
+}: {
+  number: number
+  initial: string
+  next: ((filter: string) => void) | undefined
+  rows: Chat[]
+  current: () => boolean
+  open: (chat: Chat) => void
+}) {
+  const [query, setQuery] = useState(initial)
   const [held, setHeld] = useState(false)
   const locked = useRef(false)
-  if (!rows.length) return null
+  const advance = next && (
+    <ion-button
+      expand="block"
+      fill="outline"
+      disabled={held}
+      onClick={() => {
+        if (!locked.current && current()) next(query)
+      }}
+    >
+      次のチャット一覧を取得
+    </ion-button>
+  )
+  const page = (
+    <Hint>
+      {number}ページ目 ・
+      絞り込みはこのページだけに適用されます。更新により重複や抜けが生じる場合があります。最初に戻るには受信箱を再取得してください。
+    </Hint>
+  )
+
   const key = (s: string) => searchKey(s).replace(/\s/gu, '')
   const needle = key(query)
   const results = rows.filter((c) => !needle || key(c.name ?? '').includes(needle) || key(c.id).includes(needle))
@@ -234,6 +289,7 @@ function ChatList({ rows, current, open }: { rows: Chat[]; current: () => boolea
   }
   return (
     <>
+      {page}
       <Hint>
         取得済みの最大50件を端末内で絞り込みます。クラウド音声認識では話した名前も認識先に送られます。本文を開く前に相手とIDを確認してください。
       </Hint>
@@ -305,6 +361,7 @@ function ChatList({ rows, current, open }: { rows: Chat[]; current: () => boolea
           </ion-label>
         </ion-item>
       ))}
+      {advance}
     </>
   )
 }

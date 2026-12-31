@@ -65,7 +65,7 @@ export function chatPage(input: unknown, inbox: Inbox, unsafe: Unsafe) {
     ids.add(c.id)
     return eligible(c)
   })
-  return { rows, more: !!page.next_cursor, excluded: rows.length !== page.chats.length }
+  return { rows, more: !!page.next_cursor, next: page.next_cursor, excluded: rows.length !== page.chats.length }
 }
 export function sameChat(input: unknown, inbox: Inbox, selected: Chat) {
   const c = chat.parse(input)
