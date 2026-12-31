@@ -197,6 +197,7 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
                       </ion-button>
                     </>
                   )}
+                  {matching && <Hint>{view.number}ページ目だけを照合します。他のページは対象外です。</Hint>}
                   {matching && agenda ? (
                     <MeetingMatches
                       agenda={agenda}

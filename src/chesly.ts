@@ -176,6 +176,7 @@ export function listCheslyChats(source: ReadSource, cursor?: string) {
     if (cursor !== undefined) {
       if (!cursor || cursor.length > 2048 || unsafe(cursor)) return { error: 'unsafe' }
       query.set('cursor', cursor)
+      if (query.get('cursor') !== cursor) return { error: 'unsafe' }
     }
     const r = await get('/v1/chats?' + query, 262144)
     if (r.error) return { error: r.error }
