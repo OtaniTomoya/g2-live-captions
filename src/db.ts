@@ -233,6 +233,7 @@ export class AppDB extends Dexie {
   obsEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
   googleTasksEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
   todoistEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
+  cheslyDaily!: Table<import('./chesly-daily').DailyLedger, 'current'>
   dashboard!: Table<import('./dashboard-permission').DashboardPermission, 'current'>
   caldavEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
   davEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
@@ -284,6 +285,7 @@ export class AppDB extends Dexie {
     this.version(33).stores({ obsEpoch: 'id', obsGrants: 'mode' })
     this.version(35).stores({ googleTasksEpoch: 'id' })
     this.version(36).stores({ todoistEpoch: 'id' })
+    this.version(40).stores({ cheslyDaily: 'id' })
     this.version(39).stores({ recaps: 'sessionId,at' })
     this.version(38).stores({ dashboard: 'id' })
     this.version(37).stores({ caldavEpoch: 'id' })
@@ -934,6 +936,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.obsEpoch.put({ id: 'current', revision: null }),
       db.googleTasksEpoch.put({ id: 'current', revision: null }),
       db.todoistEpoch.put({ id: 'current', revision: null }),
+      db.cheslyDaily.put({ id: 'current', generation: crypto.randomUUID(), grant: null, last: null }),
       db.dashboard.put({ id: 'current', state: 'off', generation: crypto.randomUUID() }),
       db.caldavEpoch.put({ id: 'current', revision: null }),
       db.davEpoch.put({ id: 'current', revision: null }),

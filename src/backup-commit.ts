@@ -2,6 +2,7 @@ import Dexie from 'dexie'
 import { prepareHistory } from './backup-restore'
 import { backupScope } from './backup-scope'
 import { SnapshotError } from './backup-snapshot'
+import { readDaily } from './chesly-daily'
 import type { Settings } from './config'
 import { readDashboard } from './dashboard-permission'
 import type { AppDB } from './db'
@@ -56,6 +57,17 @@ export async function restoreDatabase(
           case 'lensPreferences':
           case 'briefPreferences':
             break
+          case 'cheslyDaily': {
+            const daily = await readDaily(db)
+            if (daily?.grant) unavailable()
+            await db.cheslyDaily.put({
+              id: 'current',
+              generation: crypto.randomUUID(),
+              grant: null,
+              last: daily?.last ?? null,
+            })
+            break
+          }
           case 'dashboard': {
             const grant = await readDashboard(db)
             if (grant && grant.state !== 'off') unavailable()
