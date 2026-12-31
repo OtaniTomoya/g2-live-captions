@@ -255,7 +255,15 @@ function ChatList({ rows, current, open }: { rows: Chat[]; current: () => boolea
       <EditorVoice
         field="chat-filter"
         disabled={false}
-        useText={(text) => update(text.trim().replace(/[。.!?！？]+$/u, '') || text)}
+        useText={(text) =>
+          update(
+            text
+              .normalize('NFKC')
+              .trim()
+              .replace(/[。.!?]+$/u, '')
+              .trim() || text,
+          )
+        }
         listening={(v) => {
           locked.current = v
           setHeld(v)

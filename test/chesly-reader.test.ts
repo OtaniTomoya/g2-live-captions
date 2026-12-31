@@ -598,13 +598,14 @@ it('filters only loaded chats and keeps same-name candidates distinct', async ()
   await click(byText('絞り込みを解除', 'ion-button'))
   expect(mock).toHaveBeenCalledTimes(5)
 })
-it.each(['apply', 'discard', 'hide', 'refresh', 'live'])(
+it.each(['apply', '．', '｡', 'discard', 'hide', 'refresh', 'live'])(
   'reviews spoken chat filters before opening: %s',
   async (kind) => {
     const { h, mock } = await open(kind === 'live', undefined, [chat, { ...chat, id: 'chat_2', name: '雑談' }])
+    const spoken = '連絡' + (kind === '．' || kind === '｡' ? kind : '。')
     let finish!: () => void
     const result = new Promise<{ text: string }>((resolve) => {
-      finish = () => resolve({ text: '連絡。' })
+      finish = () => resolve({ text: spoken })
     })
     const cancel = vi.fn()
     const voice = vi.fn(() => ({ finish, cancel, result }))
@@ -621,12 +622,12 @@ it.each(['apply', 'discard', 'hide', 'refresh', 'live'])(
       expect(cancel).toHaveBeenCalledOnce()
       finish()
       await settle()
-      expect(top().textContent).not.toContain('連絡。')
+      expect(top().textContent).not.toContain(spoken)
       expect(top().querySelector('[data-testid=voice-chat-filter]')).toBeNull()
       return
     }
     await click(byText('話し終えた', 'ion-button'))
-    await vi.waitFor(() => expect(top().textContent).toContain('連絡。'))
+    await vi.waitFor(() => expect(top().textContent).toContain(spoken))
     await click($('ion-item[button]'))
     expect(mock).toHaveBeenCalledTimes(5)
     await click(kind === 'discard' ? byText('破棄', 'ion-button') : $('[data-testid=use-voice]'))
