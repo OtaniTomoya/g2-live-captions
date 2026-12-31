@@ -8,8 +8,10 @@ import { ThreadAsk } from './chesly-ask'
 import { currentInbox } from './chesly-grant'
 import { MeetingMatches } from './chesly-match'
 import { cancelOffer } from './chesly-offer'
-import { Hint, Page, WarnCard } from './common'
+import { evValue, Hint, Page, WarnCard } from './common'
+import { EditorVoice } from './dictation'
 import { useEnv } from './env'
+import { searchKey } from './merged'
 import { useExport } from './use-export'
 
 type Account = Extract<Discovery, { accounts: unknown }>['accounts'][number]
@@ -197,19 +199,7 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
                       open={(c) => void load(view.account, c)}
                     />
                   ) : (
-                    <>
-                      <Hint>チャットを選択（最大50件）</Hint>
-                      {view.page.rows.map((c) => (
-                        <ion-item key={c.id} button onClick={() => void load(view.account, c)}>
-                          <ion-label class="ion-text-wrap">
-                            {c.name ?? '名称なし'}
-                            <p>
-                              {c.type === 'dm' ? '個人' : 'グループ'} ・ {c.id}
-                            </p>
-                          </ion-label>
-                        </ion-item>
-                      ))}
-                    </>
+                    <ChatList rows={view.page.rows} current={current} open={(chat) => void load(view.account, chat)} />
                   )}
                 </>
               )}
@@ -228,5 +218,93 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
         表示を終了
       </ion-button>
     </div>
+  )
+}
+
+function ChatList({ rows, current, open }: { rows: Chat[]; current: () => boolean; open: (chat: Chat) => void }) {
+  const [query, setQuery] = useState('')
+  const [held, setHeld] = useState(false)
+  const locked = useRef(false)
+  if (!rows.length) return null
+  const key = (s: string) => searchKey(s).replace(/\s/gu, '')
+  const needle = key(query)
+  const results = rows.filter((c) => !needle || key(c.name ?? '').includes(needle) || key(c.id).includes(needle))
+  const update = (text: string) => {
+    if (current()) setQuery(text)
+  }
+  return (
+    <>
+      <Hint>
+        取得済みの最大50件を端末内で絞り込みます。クラウド音声認識では話した名前も認識先に送られます。本文を開く前に相手とIDを確認してください。
+      </Hint>
+      <ion-item>
+        <ion-input
+          label="チャット名またはID"
+          labelPlacement="stacked"
+          value={query}
+          disabled={held}
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="off"
+          spellcheck={false}
+          onionInput={(e: Event) => {
+            if (!locked.current) update(evValue(e))
+          }}
+        />
+      </ion-item>
+      <EditorVoice
+        field="chat-filter"
+        disabled={false}
+        useText={(text) =>
+          update(
+            text
+              .normalize('NFKC')
+              .trim()
+              .replace(/[。.!?]+$/u, '')
+              .trim() || text,
+          )
+        }
+        listening={(v) => {
+          locked.current = v
+          setHeld(v)
+        }}
+      />
+      {query && (
+        <ion-button
+          fill="clear"
+          disabled={held}
+          onClick={() => {
+            if (!locked.current) update('')
+          }}
+        >
+          絞り込みを解除
+        </ion-button>
+      )}
+      <Hint>
+        {results.length}件 / {rows.length}件 ・{' '}
+        {held
+          ? '音声を反映するか破棄してください。'
+          : results.length
+            ? 'チャットを選択'
+            : '一致するチャットはありません。'}
+      </Hint>
+      {results.map((c) => (
+        <ion-item
+          key={c.id}
+          button
+          disabled={held}
+          onClick={() => {
+            if (!locked.current && current()) open(c)
+          }}
+        >
+          <ion-label class="ion-text-wrap">
+            {c.name || '名称なし'}
+            <p>
+              {c.type === 'dm' ? '個人' : 'グループ'} ・ {c.id}
+            </p>
+          </ion-label>
+        </ion-item>
+      ))}
+    </>
   )
 }
