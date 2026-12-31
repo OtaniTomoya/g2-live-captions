@@ -23,6 +23,10 @@ const receipt = z.object({
   delivery: z.object({ status: z.enum(['queued', 'sent', 'delivered']) }),
 })
 
+function visible(value: string | null) {
+  return !!value?.replace(/[\p{Default_Ignorable_Code_Point}\u2800]/gu, '').trim()
+}
+
 export function prepareReply(source: Source, chat: Chat, original: InboxMessage, text: string) {
   const { settings, signal } = source
   const linked = settings.chesly
@@ -33,20 +37,20 @@ export function prepareReply(source: Source, chat: Chat, original: InboxMessage,
     signal.aborted ||
     !source.current() ||
     chat.type !== 'dm' ||
-    !chat.name ||
+    !visible(chat.name) ||
     !intactLabel(chat) ||
     chat.network.toLowerCase() === 'email' ||
     chat.network !== source.inbox.network ||
     chat.account_id !== source.inbox.id ||
     original.sender.is_me ||
     original.truncated ||
-    !original.sender.name ||
+    !visible(original.sender.name) ||
     !text.trim() ||
     text !== text.trim() ||
     text.length > 1000 ||
     /[\p{Cs}\p{Bidi_Control}]/u.test(text) ||
     /[\p{Cc}\p{Cf}]/u.test(text.replace(/[\n\u200D]/gu, '')) ||
-    !text.replace(/\p{Default_Ignorable_Code_Point}/gu, '').trim() ||
+    !visible(text) ||
     unsafeExcerpt(text, settings)
   )
     return null

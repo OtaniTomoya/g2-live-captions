@@ -290,3 +290,9 @@ it('never retries after losing the response to a dispatched reply', async () => 
   expect(await review.confirm()).toBe('blocked')
   expect(mock).toHaveBeenCalledTimes(5)
 })
+it.each(['chat', 'sender'])('rejects an invisible %s name', async (kind) => {
+  const { full, direct, row } = await replyFixture()
+  if (kind === 'chat') direct.name = '\u3164'
+  else row.sender.name = '\u3164'
+  expect(prepareReply(full, direct, row, '了解')).toBeNull()
+})
