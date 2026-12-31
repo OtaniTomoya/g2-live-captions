@@ -1,8 +1,11 @@
 import { liveQuery } from 'dexie'
 import { type DailyLedger, readDaily } from '../chesly-daily'
-import { runDaily } from '../chesly-run'
+import { runDaily, runDigest } from '../chesly-run'
 import { bindDashboard } from '../dashboard-refresh'
 import { localDay } from '../db'
+import { type DigestLedger, readDigest } from '../digest-ledger'
+import { morningDay } from '../digest-wire'
+import { digestOrigin } from '../providers'
 import type { Env } from './env'
 
 export function dailyIdle({ controller, store, translate }: Env) {
@@ -36,6 +39,15 @@ export function watchDaily(env: Env) {
   const { controller, store, translate, overlays } = env
   if (controller.demo || !controller.askPhone) return
   const get = () => store.get().settings
+  let tail = Promise.resolve()
+  function enqueue<T>(work: () => Promise<T>) {
+    const next = tail.then(work)
+    tail = next.then(
+      () => {},
+      () => {},
+    )
+    return next
+  }
   return bindDashboard(controller, get, store.subscribe, (life) => {
     const settings = get()
     if (!settings.chesly || settings.privateMode) return
@@ -63,15 +75,17 @@ export function watchDaily(env: Env) {
       job = new AbortController()
       const signal = job.signal
       const valid = () => !signal.aborted && current()
-      void runDaily({
-        db: store.db,
-        settings,
-        generation,
-        signal,
-        current: valid,
-        verify: () => store.verifyChesly(settings, null),
-        ask: (r, s) => controller.askPhone!(r, s),
-      })
+      void enqueue(() =>
+        runDaily({
+          db: store.db,
+          settings,
+          generation,
+          signal,
+          current: valid,
+          verify: () => store.verifyChesly(settings, null),
+          ask: (r, s) => controller.askPhone!(r, s),
+        }),
+      )
         .then((last) => {
           if (valid() && !last && row?.generation === generation && (!row.last || row.last.day < day))
             overlays.toast('自動登録の許可や保存済みの設定を確認してください。', 'danger')
@@ -96,14 +110,81 @@ export function watchDaily(env: Env) {
         if (current()) overlays.toast('受信箱の自動登録設定を読み込めません。', 'danger')
       },
     })
-    const off = controller.subscribe(sync)
-    const detach = translate?.subscribe(sync)
-    const release = store.subscribe(sync)
-    const timer = window.setInterval(sync, 60000)
+    const service = settings.digest?.connection
+    let digest: DigestLedger | undefined
+    let sending: AbortController | undefined
+    let attempt = ''
+    const ready = () => service && service.origin === digestOrigin() && current()
+    function mail() {
+      if (!ready() || !digest?.grant || !service) {
+        sending?.abort()
+        attempt = ''
+        return
+      }
+      const now = Date.now()
+      const day = morningDay(service.zone, now)
+      const { generation, last } = digest
+      if (
+        !day ||
+        attempt === generation + day ||
+        (last && (last.day >= day || now - last.cutoff < (last.outcome === 'reset' ? 24 : 18) * 3600000))
+      )
+        return
+      sending?.abort()
+      attempt = generation + day
+      sending = new AbortController()
+      const signal = sending.signal
+      const valid = () => !signal.aborted && !!ready() && digest?.generation === generation
+      void enqueue(() =>
+        runDigest({
+          db: store.db,
+          settings,
+          generation,
+          signal,
+          current: valid,
+          verify: () => store.verifyChesly(settings, null),
+          ask: (r, s) => controller.askPhone!(r, s),
+        }),
+      )
+        .then((outcome) => {
+          if (valid())
+            overlays.toast(
+              outcome === 'accepted' ? '朝メールを受け付けました。' : '朝メールの設定と実行結果を確認してください。',
+              outcome === 'accepted' ? 'success' : 'medium',
+            )
+        })
+        .catch(() => {
+          if (valid()) overlays.toast('朝メールの実行結果を確認できません。', 'danger')
+        })
+    }
+    const email = service
+      ? liveQuery(() => readDigest(store.db)).subscribe({
+          next: (value) => {
+            if (value?.generation !== digest?.generation) sending?.abort()
+            digest = value
+            mail()
+          },
+          error: () => {
+            sending?.abort()
+            digest = undefined
+            if (current()) overlays.toast('朝メールの許可を読み込めません。', 'danger')
+          },
+        })
+      : undefined
+    const both = () => {
+      sync()
+      mail()
+    }
+    const off = controller.subscribe(both)
+    const detach = translate?.subscribe(both)
+    const release = store.subscribe(both)
+    const timer = window.setInterval(both, 60000)
     life.addEventListener(
       'abort',
       () => {
         stop()
+        sending?.abort()
+        email?.unsubscribe()
         sub.unsubscribe()
         off()
         detach?.()
