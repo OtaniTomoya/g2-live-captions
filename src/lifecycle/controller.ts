@@ -4184,6 +4184,7 @@ export class LifecycleController implements AppController {
       if (
         !list &&
         (this.reader instanceof AudienceReader ||
+          (this.reader instanceof InboxReader && this.reader.capturing && input.gesture.kind === 'click') ||
           input.gesture.kind === 'doubleClick' ||
           input.gesture.kind === 'longPress' ||
           this.renderer.promptReady('reader'))

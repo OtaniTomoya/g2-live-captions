@@ -7,6 +7,7 @@ import { PAGE_WAIT_MS } from '../src/audio/input'
 import { activeStt, deleteRecord, putRecord, type Settings } from '../src/config'
 import { AppDB, type CueRow, localDay, type MinuteRow, type SegmentRow, sessionDetail } from '../src/db'
 import { CONTAINER_ID } from '../src/glasses/layout'
+import { GlassesRenderer } from '../src/glasses/renderer'
 import { lookup } from '../src/history'
 import {
   CHECKPOINT_MS,
@@ -18,6 +19,7 @@ import {
   SELF_CHECK_TEXT,
   START_ERROR,
 } from '../src/lifecycle/controller'
+import { InboxReader } from '../src/lifecycle/inbox-reader'
 import { createLlmTransport, type LlmCall, LlmError } from '../src/llm/client'
 import { BUILTIN_MODES, CAPTIONS_ONLY_ID, type Mode } from '../src/modes'
 import { writeNote } from '../src/notes'
@@ -7897,6 +7899,28 @@ describe('idle tools', () => {
     expect(main(a)).toContain('● 急ぎ')
     expect(a.fb.audio).toHaveLength(0)
     expect(a.transport.calls).toHaveLength(0)
+  })
+  it('routes only capture stop taps through a pending inbox display write', async () => {
+    const a = make({ style: 'plain', tools: ['inbox'] })
+    await advance(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    const ready = vi.spyOn(GlassesRenderer.prototype, 'promptReady').mockReturnValue(false)
+    const active = vi.spyOn(InboxReader.prototype, 'capturing', 'get').mockReturnValue(false)
+    const input = vi.spyOn(InboxReader.prototype, 'input')
+    try {
+      a.fb.gesture(tap)
+      await advance(500)
+      expect(input).not.toHaveBeenCalled()
+      active.mockReturnValue(true)
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(input).toHaveBeenCalledOnce()
+    } finally {
+      ready.mockRestore()
+      active.mockRestore()
+      input.mockRestore()
+    }
   })
   it.each(['foreground', 'suspend'] as const)('closes the inbox on %s without reopening on resume', async (reason) => {
     const a = make({ style: 'plain', tools: ['inbox'] })

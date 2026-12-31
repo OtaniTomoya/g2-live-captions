@@ -40,6 +40,11 @@ export class InboxReader {
   private busy = false
   private recording: Dictation | undefined
   private stopping = false
+  private opening = false
+  private masked = false
+  get capturing() {
+    return !!this.recording
+  }
   constructor(
     private deps: Deps,
     private show: (frame: Frame) => void,
@@ -124,9 +129,13 @@ export class InboxReader {
       return this.draw()
     }
     if (this.busy) {
-      if (g.kind === 'click') this.recording?.finish()
+      if (g.kind === 'click') {
+        if (this.opening) this.recording?.cancel()
+        else this.recording?.finish()
+      }
       return
     }
+    if (g.kind === 'click' && this.masked) return
     if (g.kind === 'click') return this.view.items[this.view.at]?.open?.()
     const next = this.view.at + (g.kind === 'scrollDown' ? 1 : -1)
     if (this.view.items[next]) {
@@ -205,7 +214,7 @@ export class InboxReader {
           this.settings.localSpeech ? '端末内で認識' : '音声認識先に送信・料金に注意',
           'タップで録音開始',
         ],
-        open: () => this.load(() => this.search(rows, entry)),
+        open: () => this.load(() => this.search(rows, entry, !!next || excluded)),
       })
     }
     if (next)
@@ -222,7 +231,7 @@ export class InboxReader {
   micFailed() {
     this.recording?.cancel()
   }
-  private async search(rows: Chat[], entry: (c: Chat) => Item): Promise<Item[]> {
+  private async search(rows: Chat[], entry: (c: Chat) => Item, incomplete: boolean): Promise<Item[]> {
     this.view.at = 1
     const voice = this.voice
     const record = recognition(this.settings)
@@ -238,16 +247,21 @@ export class InboxReader {
       closed = voice.stop().catch(() => false)
       this.draw()
     })
+    this.opening = true
     this.recording = job
     this.draw()
-    job.start((emit) => voice.create(record, emit))
     void voice
       .start()
-      .catch(() => false)
-      .then((ok) => {
-        if (!ok) job.cancel()
+      .then(async (ok) => {
+        if (!ok || this.recording !== job || this.stopping || !(await this.verify())) return job.cancel()
+        if (this.recording !== job || this.stopping || !this.current()) return job.cancel()
+        this.opening = false
+        job.start((emit) => voice.create(record, emit))
+        this.draw()
       })
+      .catch(() => job.cancel())
     const result = await job.result
+    this.opening = false
     this.recording = undefined
     const ok = await closed
     this.stopping = false
@@ -267,6 +281,7 @@ export class InboxReader {
           'このページの検索結果',
           term,
           String(matches.length) + '件',
+          ...(incomplete ? ['未表示あり'] : []),
           matches.length ? 'タップで絞り込み' : '2回で戻る',
         ],
         ...(matches.length && {
@@ -309,20 +324,23 @@ export class InboxReader {
     const marker = pageMarker(at, items.length)
     const main = this.stopping
       ? '音声入力を終了中'
-      : this.recording
-        ? '録音中　タップで停止'
-        : this.busy
-          ? R.loading
-          : pages
-            ? item.lines[0]!
-            : item.lines.map((s) => fitLine(s, width)).join('\n')
+      : this.opening
+        ? 'マイク準備中　タップで取消'
+        : this.recording
+          ? '録音中　タップで停止'
+          : this.busy
+            ? R.loading
+            : pages
+              ? item.lines[0]!
+              : item.lines.map((s) => fitLine(s, width)).join('\n')
     const footer = fitLine(
       this.busy ? '2回で終了' : marker + ' ' + (item.open ? R.choose : R.back),
       roleInnerWidth(layout, 'footer'),
     )
+    this.masked = unsafeTranscript(main + '\n' + footer, this.settings)
     this.show({
       layout,
-      text: { main: unsafeTranscript(main + '\n' + footer, this.settings) ? R.omitted : main, footer },
+      text: { main: this.masked ? R.omitted : main, footer },
       images: {},
     })
   }

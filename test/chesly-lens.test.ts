@@ -278,3 +278,45 @@ it('checks persisted permission before capture', async () => {
   await vi.waitFor(() => expect(exit).toHaveBeenCalledOnce())
   expect(start).not.toHaveBeenCalled()
 })
+it('does not connect recognition before mic opens and allows immediate cancellation', async () => {
+  const { tap, start, stop, shutdown, frames } = await filterPrompt()
+  let release!: (ok: boolean) => void
+  start.mockReturnValueOnce(
+    new Promise((resolve) => {
+      release = resolve
+    }),
+  )
+  tap()
+  await vi.waitFor(() => expect(start).toHaveBeenCalledOnce())
+  expect(frames.at(-1)).toContain('準備中')
+  tap()
+  release(true)
+  await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce())
+  expect(shutdown).not.toHaveBeenCalled()
+  expect(frames.join('')).not.toContain('録音中')
+})
+it('does not start recognition when microphone fails', async () => {
+  const { tap, start, shutdown, shows } = await filterPrompt()
+  start.mockResolvedValueOnce(false)
+  tap()
+  await shows('失敗')
+  expect(shutdown).not.toHaveBeenCalled()
+})
+it('marks even zero results as incomplete when the list has another page', async () => {
+  const { tap, shows, frames } = await filterPrompt('別人')
+  tap()
+  await shows('録音中')
+  tap()
+  await shows('0件')
+  expect(frames.at(-1)).toContain('未表示あり')
+})
+it('blocks mic activation when the notice is masked', async () => {
+  const { tap, settings, start, verify, frames } = await filterPrompt()
+  settings.search.tavily.apiKey = '20秒'
+  reader.draw()
+  expect(frames.at(-1)).not.toContain('20秒')
+  verify.mockClear()
+  tap()
+  expect(verify).not.toHaveBeenCalled()
+  expect(start).not.toHaveBeenCalled()
+})
