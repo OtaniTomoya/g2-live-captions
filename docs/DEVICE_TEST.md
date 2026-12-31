@@ -1474,3 +1474,7 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 ### §290 Daily Chesly ledger
 
 - Upgrade a v39 profile. Confirm normal manual extraction still works and no daily access, AI request or task creation occurs. Once the runner is connected, exercise two foreground views, revoke and re-enable, suspend before commit, move the clock back and restore to an empty profile. Check no duplicate runs and no restored permission.
+
+### §291 Daily extraction
+
+- Once scheduling is connected, use synthetic direct threads in two approved inboxes and an unapproved inbox. Check caps, separate AI requests, no groups, bounded history and no receipts sent to peers. Edit or cancel the request during extraction. Confirm no task is added on changed context, failed reads or interrupted access. Check partial coverage, daily usage and same-day restart.
