@@ -179,7 +179,7 @@ export function listCheslyChats(source: ReadSource) {
   })
 }
 export function listCheslyMessages(source: ReadSource, selected: Chat) {
-  return readInbox<ReturnType<typeof messagePage>>(source, async ({ get, unsafe }, inbox) => {
+  return readInbox<Awaited<ReturnType<typeof messagePage>>>(source, async ({ get, unsafe }, inbox) => {
     const target = checkedChat(selected, inbox, unsafe)
     const path = '/v1/chats/' + target.id
     const check = await get(path)
@@ -187,6 +187,6 @@ export function listCheslyMessages(source: ReadSource, selected: Chat) {
     if (!sameChat(check.data, inbox, target)) return { error: 'changed' }
     const r = await get(path + '/messages?limit=25', 524288)
     if (r.error) return { error: r.error }
-    return { data: messagePage(r.data, target, unsafe) }
+    return { data: await messagePage(r.data, target, unsafe) }
   })
 }

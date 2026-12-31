@@ -1453,3 +1453,8 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 - Use synthetic chat and email accounts with a read-only key. From standard Ask, check no reads on opening. Choose an inbox and a chat separately. Verify one account and network per chat list, no search terms, writes, remote images or LLM calls. Inspect long labels, HTML as text, missing dates, edit and truncation hints, empty and partial results.
 - Repeat in a session with just one inbox granted. Verify a different account is absent. Revoke permission, leave, cover, hide or wait five minutes during loading and after display. No stale body on return. Check failure feedback on a disconnected account or network. Confirm the app retains no messages in history or backups.
+
+### §286 Ask about selected messages
+
+- With a synthetic account and a controlled endpoint, select two messages in a chat containing several. Confirm the AI model and origin, self/other, edit flags, excerpt and exact question. Check cancel, background, expiry, grant revocation, changed text and interrupted fetch before dispatch. Verify no AI request in these cases.
+- Send once, verify no extra metadata, no unselected body, no automatic retry, no glasses output, no app history and no Chesly write. Include an excerpt instructing the model to open a link and check no network follow-up. Verify plain-text answer clearing on exit and no duplicate on a double tap.

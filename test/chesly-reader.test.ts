@@ -163,3 +163,107 @@ it('distinguishes a sender named 自分 from the owner', async () => {
   expect(labels[0]).toContain('相手（自分）')
   expect(labels[1]).toMatch(/^自分 ・/)
 })
+
+import { input, ion } from './helpers/ui'
+
+it.each(['send', 'changed', 'cancel', 'hidden', 'revoked', 'pending', 'double', 'late', 'disconnect'])(
+  'asks only after explicit approval %s',
+  async (kind) => {
+    const { h, mock } = await open(true)
+    const ask = vi
+      .fn<NonNullable<typeof h.env.controller.askPhone>>()
+      .mockResolvedValue({ turn: { question: 'いつ', answer: { text: '翌日です' } } })
+    h.env.controller.askPhone = ask
+    await click($('ion-item[button]'))
+    await vi.waitFor(() => expect(top().textContent).toContain(message.text))
+    await click(byText('本文を選んで質問', 'ion-button'))
+    await ion($('ion-checkbox'), 'ionChange', { checked: true })
+    await input($('ion-textarea[label="本文への質問"]'), 'いつ')
+    await click(byText('送信内容を確認', 'ion-button'))
+    expect(ask).not.toHaveBeenCalled()
+    expect(top().textContent).toContain('送信先')
+    expect(top().textContent).not.toContain('送信者')
+    if (kind === 'cancel') {
+      await click(byText('選択に戻る', 'ion-button'))
+      expect(ask).not.toHaveBeenCalled()
+      return
+    }
+    if (kind === 'changed') {
+      const original = mock.getMockImplementation()!
+      mock.mockImplementation((url) =>
+        url.includes('/messages?')
+          ? Promise.resolve(Response.json({ messages: [{ ...message, text: '今夜' }], next_cursor: null }))
+          : original(url),
+      )
+    }
+    if (kind === 'revoked') await h.db.modes.update('conversation', { inboxes: undefined })
+    if (kind === 'hidden') window.dispatchEvent(new Event('pagehide'))
+    if (kind === 'revoked' || kind === 'hidden') {
+      await vi.waitFor(() => expect(top().textContent).not.toContain(message.text))
+      expect(ask).not.toHaveBeenCalled()
+      return
+    }
+    const button = byText('この内容でAIに質問', 'ion-button')
+    if (kind === 'disconnect') {
+      const original = mock.getMockImplementation()!
+      ask.mockImplementationOnce(async () => {
+        mock.mockImplementation((url) =>
+          url.endsWith('/accounts') ? Promise.resolve(Response.json({ accounts: [] })) : original(url),
+        )
+        return { turn: { question: 'いつ', answer: { text: '翌日です' } } }
+      })
+      await click(button)
+      await vi.waitFor(() => expect(top().textContent).toContain('回答を表示できません'))
+      expect(top().textContent).not.toContain('翌日です')
+      return
+    }
+    if (kind === 'pending') {
+      const original = mock.getMockImplementation()!
+      let release!: (value: Response) => void
+      const pending = new Promise<Response>((resolve) => {
+        release = resolve
+      })
+      mock.mockImplementation((url) => (url.includes('/messages?') ? pending : original(url)))
+      await click(button)
+      await vi.waitFor(() => expect(mock).toHaveBeenCalledTimes(13))
+      top().dispatchEvent(new Event('ionViewWillLeave'))
+      release(Response.json({ messages: [message], next_cursor: null }))
+      await settle()
+      expect(ask).not.toHaveBeenCalled()
+      expect(top().textContent).not.toContain(message.text)
+      return
+    }
+    if (kind === 'late') {
+      let release!: () => void
+      ask.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({ turn: { question: 'いつ', answer: { text: '遅れた回答' } } })
+          }),
+      )
+      await click(button)
+      await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce())
+      window.dispatchEvent(new Event('pagehide'))
+      release()
+      await settle()
+      expect(ask.mock.calls[0]![1].aborted).toBe(true)
+      expect(top().textContent).not.toContain('遅れた回答')
+      return
+    }
+    if (kind === 'double') await Promise.all([click(button), click(button)])
+    else await click(button)
+    if (kind === 'changed') {
+      await vi.waitFor(() => expect(top().textContent).toContain('本文または許可'))
+      expect(ask).not.toHaveBeenCalled()
+    } else {
+      await vi.waitFor(() => expect(top().textContent).toContain('翌日です'))
+      expect(ask).toHaveBeenCalledOnce()
+      const request = ask.mock.calls[0]![0]
+      expect(request.inbox?.excerpts).toStrictEqual([
+        { text: message.text, self: false, truncated: true, edited: false },
+      ])
+      expect(request.previous).toEqual([])
+      expect(request.save).toBeUndefined()
+    }
+  },
+)

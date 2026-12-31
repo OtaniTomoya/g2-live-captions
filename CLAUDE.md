@@ -303,3 +303,4 @@ module.
 - §§281–282 src/chesly.ts verifies identity and lists accounts for src/ui/chesly.tsx. See test/chesly-*.test.ts.
 - §283 src/chesly-inboxes.ts validates mode grants, src/ui/chesly-picker.tsx selects inboxes. See test/chesly-picker.test.ts and test/lifecycle-controller.test.ts.
 - §§284–285 src/chesly.ts and src/chesly-messages.ts validate scoped GETs and text. src/ui/chesly-grant.ts checks local permission, src/ui/chesly-reader.tsx shows volatile excerpts. See test/chesly-{scope,grant,reader}.test.ts.
+- §286 src/ui/chesly-ask.tsx previews selected messages. src/chesly-ask.ts projects them for src/phone-chat.ts with a fetch guard in src/llm/client.ts. See test/chesly-{projection,request,reader}.test.ts and test/llm-client.test.ts.

@@ -1,0 +1,210 @@
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { listCheslyMessages } from '../chesly'
+import { type Excerpts, type InboxMessage, projectMessages, unchangedMessages, unsafeExcerpt } from '../chesly-ask'
+import type { Chat } from '../chesly-messages'
+import { llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
+import { evChecked, evValue, Hint, WarnCard } from './common'
+import { useData, useEnv } from './env'
+
+type Approval = { question: string; excerpts: Excerpts; selected: InboxMessage[]; target: string }
+type Props = { rows: InboxMessage[]; chat: Chat; source: Parameters<typeof listCheslyMessages>[0] }
+export function ThreadAsk({ rows, chat, source }: Props) {
+  const { controller, store } = useEnv()
+  const { pendingAI } = useData()
+  const { settings } = source
+  const [life] = useState(() => new AbortController())
+  useLayoutEffect(() => () => life.abort(), [life])
+  const [editing, edit] = useState(false)
+  const [ids, select] = useState<string[]>([])
+  const [draft, write] = useState('')
+  const [review, confirm] = useState<Approval>()
+  const [busy, wait] = useState(false)
+  const [error, say] = useState('')
+  const [answer, show] = useState('')
+  const running = useRef(false)
+  const provider = llmForUse(settings, 'actions')
+  const target = provider ? originOf(provider.endpoint.baseUrl) + '　' + provider.model : ''
+  const ready =
+    !!controller.askPhone &&
+    provider &&
+    settings.display.showSupport &&
+    !pendingAI &&
+    !settings.askAgentId &&
+    !validateLlmRecord(provider).length &&
+    !unsafeModelLabel(target, settings)
+  const selected = rows.filter((m) => ids.includes(m.id))
+  const excerpts = projectMessages(selected, settings)
+  const question = draft.trim()
+  const current = () => source.current() && !life.signal.aborted && !store.get().pendingAI
+  const issue = !ready
+    ? '会話サポートとクイック操作のAI設定を確認してください。'
+    : !selected.length
+      ? '質問に使う本文を選んでください。'
+      : !excerpts
+        ? '10件・合計6,000文字以内にしてください。認証情報を含む本文は使えません。'
+        : !question || question.length > 2000
+          ? '質問は1〜2,000文字で入力してください。'
+          : unsafeExcerpt(question, settings)
+            ? '認証情報を含む質問は送れません。'
+            : ''
+  const reset = () => {
+    confirm(undefined)
+    select([])
+    edit(false)
+    write('')
+    say('')
+    show('')
+  }
+  async function send() {
+    if (!review || running.current || !current() || !ready || review.target !== target || !controller.askPhone) return
+    running.current = true
+    wait(true)
+    say('')
+    const signal = AbortSignal.any([source.signal, life.signal])
+    const verify = async () => current() && (await source.verify()) && current()
+    const unchanged = async () => {
+      const result = await listCheslyMessages({ ...source, current, signal }, chat)
+      return 'data' in result && unchangedMessages(review.selected, result.data.rows) && (await verify())
+    }
+    try {
+      if (!(await unchanged())) {
+        say('本文または許可を再確認できません。受信箱を開き直してください。')
+        return
+      }
+      const response = await controller.askPhone(
+        { settings, question: review.question, previous: [], inbox: { excerpts: review.excerpts, verify } },
+        signal,
+      )
+      if (!(await verify())) return say('許可が変わったため回答を表示できません。')
+      if ('message' in response) return say(response.message)
+      if (!(await unchanged()))
+        return say('接続または本文を再確認できず回答を表示できません。AIへの送信は完了しています。')
+      const text = response.turn.answer.text
+      if (!text.trim() || unsafeExcerpt(text, settings)) return say('回答を表示できませんでした。')
+      show(text)
+    } catch {
+      say('質問を完了できませんでした。')
+    } finally {
+      running.current = false
+      wait(false)
+      confirm(undefined)
+      edit(false)
+      select([])
+      write('')
+    }
+  }
+  if (review)
+    return (
+      <>
+        {!ready && <WarnCard>{issue}</WarnCard>}
+        <Hint>
+          送信先　{review.target}
+          。本文中の個人情報も送信されます。Cheslyで本文を再確認し、以下の抜粋と質問をAIに送ります。中断しても送信済みの内容は取り消せません。
+        </Hint>
+        {review.excerpts.map((m, i) => (
+          <ion-item key={review.selected[i]!.id}>
+            <ion-label class="ion-text-wrap">
+              <p>
+                {m.self ? '自分' : '相手'}
+                {m.edited ? ' ・ 編集済み' : ''}
+                {m.truncated ? ' ・ 一部省略' : ''}
+              </p>
+              <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>
+            </ion-label>
+          </ion-item>
+        ))}
+        <Hint>質問</Hint>
+        <ion-item>
+          <ion-label class="ion-text-wrap" style={{ whiteSpace: 'pre-wrap' }}>
+            {review.question}
+          </ion-label>
+        </ion-item>
+        <ion-button disabled={busy || !ready} expand="block" onClick={() => void send()}>
+          {busy ? '確認・送信中' : 'この内容でAIに質問'}
+        </ion-button>
+        {!busy && (
+          <ion-button expand="block" fill="clear" onClick={() => confirm(undefined)}>
+            選択に戻る
+          </ion-button>
+        )}
+      </>
+    )
+  return (
+    <>
+      {rows.map((m, i) => (
+        <ion-item key={m.id}>
+          <ion-label class="ion-text-wrap">
+            <p>
+              {m.sender.is_me ? '自分' : '相手（' + (m.sender.name || '送信者不明') + '）'} ・{' '}
+              {m.at ? new Date(m.at).toLocaleString('ja-JP') : '日時不明'}
+              {m.edited ? ' ・ 編集済み' : ''}
+            </p>
+            {m.subject && <h2>{m.subject}</h2>}
+            <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>
+            {m.truncated && <p>一部省略</p>}
+          </ion-label>
+          {editing && (
+            <ion-checkbox
+              slot="end"
+              aria-label={String(i + 1) + '件目を選択'}
+              checked={ids.includes(m.id)}
+              onionChange={(e: Event) => {
+                if (!current() || running.current) return
+                const checked = evChecked(e)
+                select((prev) => [...prev.filter((id) => id !== m.id), ...(checked ? [m.id] : [])])
+              }}
+            />
+          )}
+        </ion-item>
+      ))}
+
+      {answer && (
+        <ion-item>
+          <ion-label class="ion-text-wrap">
+            <h2>AIの回答</h2>
+            <div style={{ whiteSpace: 'pre-wrap' }}>{answer}</div>
+          </ion-label>
+        </ion-item>
+      )}
+      {error && <WarnCard>{error}</WarnCard>}
+      {!!rows.length &&
+        (editing ? (
+          <>
+            <Hint>本文を選択（最大10件・合計6,000文字）。履歴には保存しません。</Hint>
+            <ion-item>
+              <ion-textarea
+                label="本文への質問"
+                labelPlacement="stacked"
+                autoGrow
+                value={draft}
+                onionInput={(e: Event) => write(evValue(e))}
+              />
+            </ion-item>
+            {issue && <Hint>{issue}</Hint>}
+            <ion-button
+              expand="block"
+              disabled={!!issue}
+              onClick={() => {
+                if (!issue && excerpts && current()) confirm({ selected, excerpts, question, target })
+              }}
+            >
+              送信内容を確認
+            </ion-button>
+            <ion-button expand="block" fill="clear" onClick={reset}>
+              質問をやめる
+            </ion-button>
+          </>
+        ) : (
+          <ion-button
+            expand="block"
+            onClick={() => {
+              reset()
+              edit(true)
+            }}
+          >
+            本文を選んで質問
+          </ion-button>
+        ))}
+    </>
+  )
+}
