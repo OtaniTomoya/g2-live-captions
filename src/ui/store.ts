@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { agentIssue } from '../agent'
 import { restoreDatabase } from '../backup-commit'
-import { readDaily, setDaily } from '../chesly-daily'
+import { dailyForSettings, setDaily } from '../chesly-daily'
 import { dailyTarget } from '../chesly-run'
 import {
   agentRecord,
@@ -367,7 +367,7 @@ export class AppStore {
     if (!checked && !samePersonal(await loadSettings(this.kv, { verifyOnly: true }), this.data.settings))
       throw new ExpiredScreen()
     if (this.data.settings.chesly) {
-      const row = await readDaily(this.db)
+      const row = await dailyForSettings(this.db)
       if (
         row?.grant &&
         (row.grant.revision !== settings.chesly?.revision || row.grant.target !== (await dailyTarget(settings)))

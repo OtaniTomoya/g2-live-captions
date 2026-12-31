@@ -7,13 +7,16 @@ import type { Env } from './env'
 
 export function dailyIdle({ controller, store, translate }: Env) {
   const state = controller.getState()
+  const tr = translate?.getTranslateState()
   return (
     store.active() &&
     !state.live &&
     !state.selfCheck &&
     !state.selfCheckStopping &&
     !state.micCloseError &&
-    !translate?.getTranslateState().running &&
+    !tr?.busy &&
+    !tr?.closeError &&
+    !tr?.running &&
     !store.get().pendingAI
   )
 }

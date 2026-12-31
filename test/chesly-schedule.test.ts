@@ -140,3 +140,42 @@ it('defers until foreground and aborts on interruption without replay', async ()
   expect(await h.db.tasks.count()).toBe(0)
   expect(ask).toHaveBeenCalledOnce()
 })
+it.each(['busy', 'closeError'] as const)('waits for translation %s to clear', async (field) => {
+  const { h, grant, fetch, ask } = await setup()
+  stop?.()
+  let notify = () => {}
+  const state = { busy: false, closeError: false, running: false }
+  state[field] = true
+  const translate = {
+    getTranslateState: () => state,
+    subscribe: (fn: () => void) => {
+      notify = fn
+      return () => {}
+    },
+  } as unknown as NonNullable<typeof h.env.translate>
+  stop = watchDaily({ ...h.env, translate })
+  await setDaily(h.db, undefined, grant, () => true)
+  await settle(30)
+  expect(fetch).not.toHaveBeenCalled()
+  state[field] = false
+  notify()
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce())
+  await vi.waitFor(async () => expect(await h.db.tasks.count()).toBe(1))
+})
+it('expires consent even if the timeout has not fired', async () => {
+  const { h } = await choose()
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 301000)
+  await click(byText('再確認して自動登録を許可'))
+  await settle()
+  expect((await readDaily(h.db))?.grant).toBeUndefined()
+  expect(top().textContent).not.toContain('acct_demo')
+})
+it('lets the user disconnect with a corrupt daily grant', async () => {
+  const { h, grant } = await setup()
+  window.dispatchEvent(new Event('pagehide'))
+  await h.db.cheslyDaily.put({ id: 'current', generation: 'bad', grant, last: null })
+  await h.store.update((s) => ({ ...s, chesly: null }))
+  expect(h.store.get().settings.chesly).toBeNull()
+  expect((await readDaily(h.db))?.grant).toBeNull()
+  expect((await readDaily(h.db))?.last?.outcome).toBe('unknown')
+})

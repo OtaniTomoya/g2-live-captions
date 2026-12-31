@@ -69,7 +69,10 @@ function Approval({
   const running = useRef(false)
   const [error, say] = useState('')
   const provider = llmForUse(settings, 'actions')
-  const current = () => active() && dailyIdle(env)
+  const [start] = useState(() => ({ wall: Date.now(), clock: performance.now() }))
+  const fresh = () =>
+    Date.now() >= start.wall && Date.now() - start.wall < 300000 && performance.now() - start.clock < 300000
+  const current = () => active() && dailyIdle(env) && fresh()
   useLayoutEffect(() => {
     const timer = window.setTimeout(lock, 300000)
     const check = () => {
@@ -84,6 +87,7 @@ function Approval({
     }
   }, [signal])
   async function perform() {
+    if (!fresh()) return lock()
     if (running.current) return
     running.current = true
     wait(true)
@@ -112,6 +116,7 @@ function Approval({
       await store.approveDaily(settings, generation, { revision: saved.revision, target, accounts }, current)
       close()
     } catch {
+      if (!fresh()) return lock()
       if (active()) {
         show(undefined)
         select([])
