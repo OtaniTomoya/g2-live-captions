@@ -114,6 +114,8 @@ export function watchDaily(env: Env) {
     let digest: DigestLedger | undefined
     let sending: AbortController | undefined
     let attempt = ''
+    let retry = false
+    let reconnect = false
     const ready = () => service && service.origin === digestOrigin() && current()
     function mail() {
       if (!ready() || !digest?.grant || !service) {
@@ -131,6 +133,7 @@ export function watchDaily(env: Env) {
       )
         return
       sending?.abort()
+      retry = false
       attempt = generation + day
       sending = new AbortController()
       const signal = sending.signal
@@ -147,6 +150,7 @@ export function watchDaily(env: Env) {
         }),
       )
         .then((outcome) => {
+          if (valid() && !outcome) retry = true
           if (valid())
             overlays.toast(
               outcome === 'accepted' ? '朝メールを受け付けました。' : '朝メールの設定と実行結果を確認してください。',
@@ -154,23 +158,27 @@ export function watchDaily(env: Env) {
             )
         })
         .catch(() => {
+          if (valid()) retry = true
           if (valid()) overlays.toast('朝メールの実行結果を確認できません。', 'danger')
         })
     }
-    const email = service
-      ? liveQuery(() => readDigest(store.db)).subscribe({
-          next: (value) => {
-            if (value?.generation !== digest?.generation) sending?.abort()
-            digest = value
-            mail()
-          },
-          error: () => {
-            sending?.abort()
-            digest = undefined
-            if (current()) overlays.toast('朝メールの許可を読み込めません。', 'danger')
-          },
-        })
-      : undefined
+    const subscribeMail = () =>
+      service
+        ? liveQuery(() => readDigest(store.db)).subscribe({
+            next: (value) => {
+              if (value?.generation !== digest?.generation) sending?.abort()
+              digest = value
+              mail()
+            },
+            error: () => {
+              sending?.abort()
+              reconnect = true
+              digest = undefined
+              if (current()) overlays.toast('朝メールの許可を読み込めません。', 'danger')
+            },
+          })
+        : undefined
+    let email = subscribeMail()
     const both = () => {
       sync()
       mail()
@@ -178,7 +186,16 @@ export function watchDaily(env: Env) {
     const off = controller.subscribe(both)
     const detach = translate?.subscribe(both)
     const release = store.subscribe(both)
-    const timer = window.setInterval(both, 60000)
+    const timer = window.setInterval(() => {
+      if (life.aborted) return
+      if (reconnect) {
+        email?.unsubscribe()
+        reconnect = false
+        email = subscribeMail()
+      }
+      if (retry) attempt = ''
+      both()
+    }, 60000)
     life.addEventListener(
       'abort',
       () => {
