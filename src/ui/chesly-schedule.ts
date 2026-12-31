@@ -35,6 +35,15 @@ export function dailyStatus(last: NonNullable<DailyLedger['last']>) {
     '件追加'
   )
 }
+// Dexie suppresses AbortError in liveQuery. Surface an interrupted read to
+// subscribers so the next foreground tick can establish a fresh subscription.
+export function digestQuery(db: Parameters<typeof readDigest>[0]) {
+  return liveQuery(() =>
+    readDigest(db).catch(() => {
+      throw Error('digest read failed')
+    }),
+  )
+}
 export function watchDaily(env: Env) {
   const { controller, store, translate, overlays } = env
   if (controller.demo || !controller.askPhone) return
@@ -164,7 +173,7 @@ export function watchDaily(env: Env) {
     }
     const subscribeMail = () =>
       service
-        ? liveQuery(() => readDigest(store.db)).subscribe({
+        ? digestQuery(store.db).subscribe({
             next: (value) => {
               if (value?.generation !== digest?.generation) sending?.abort()
               digest = value

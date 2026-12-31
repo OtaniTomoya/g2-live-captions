@@ -313,28 +313,32 @@ it('serializes daily extraction and mail while both are eligible', async () => {
   expect(ask).toHaveBeenCalledTimes(2)
   expect(max).toBe(1)
 })
-it.each(['settings', 'ledger'])('recovers a transient %s read on the next minute before reservation', async (kind) => {
-  const { h, grant, posts } = await prepare()
-  window.dispatchEvent(new Event('pagehide'))
-  const service = h.store.get().settings.digest!
-  const row = await readDigest(h.db)
-  await setDigest(h.db, row?.generation, { ...grant, service: service.revision, zone: 'UTC' }, () => true)
-  await settle(20)
-  const timers = vi.spyOn(window, 'setInterval')
-  const fail =
-    kind === 'settings'
-      ? vi.spyOn(h.env.store, 'verifyChesly').mockRejectedValueOnce(Error())
-      : vi.spyOn(h.db.cheslyDigest, 'limit').mockImplementationOnce(() => {
-          throw Error()
-        })
-  window.dispatchEvent(new Event('pageshow'))
-  await vi.waitFor(() => expect(fail).toHaveBeenCalled())
-  await settle(20)
-  expect((await readDigest(h.db))?.last).toBeNull()
-  const tick = timers.mock.calls.find(([, ms]) => ms === 60000)![0] as () => void
-  tick()
-  await vi.waitFor(async () => expect((await readDigest(h.db))?.last?.outcome).toBe('accepted'), { timeout: 2000 })
-  tick()
-  await settle()
-  expect(posts.filter((p) => p.get('action') === 'deliver')).toHaveLength(1)
-})
+it.each(['settings', 'ledger', 'abort'])(
+  'recovers a transient %s read on the next minute before reservation',
+  async (kind) => {
+    const { h, grant, posts } = await prepare()
+    window.dispatchEvent(new Event('pagehide'))
+    const service = h.store.get().settings.digest!
+    const row = await readDigest(h.db)
+    await setDigest(h.db, row?.generation, { ...grant, service: service.revision, zone: 'UTC' }, () => true)
+    await settle(20)
+    const timers = vi.spyOn(window, 'setInterval')
+    const fail =
+      kind === 'settings'
+        ? vi.spyOn(h.env.store, 'verifyChesly').mockRejectedValueOnce(Error())
+        : vi.spyOn(h.db.cheslyDigest, 'limit').mockImplementationOnce(() => {
+            if (kind === 'abort') throw new DOMException('', 'AbortError')
+            throw Error()
+          })
+    window.dispatchEvent(new Event('pageshow'))
+    await vi.waitFor(() => expect(fail).toHaveBeenCalled())
+    await settle(20)
+    expect((await readDigest(h.db))?.last).toBeNull()
+    const tick = timers.mock.calls.find(([, ms]) => ms === 60000)![0] as () => void
+    tick()
+    await vi.waitFor(async () => expect((await readDigest(h.db))?.last?.outcome).toBe('accepted'), { timeout: 2000 })
+    tick()
+    await settle()
+    expect(posts.filter((p) => p.get('action') === 'deliver')).toHaveLength(1)
+  },
+)

@@ -1,9 +1,9 @@
-import { liveQuery } from 'dexie'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { type Settings, transientKeyConflict } from '../config'
 import { inspectDigest } from '../digest-client'
-import { type DigestLedger, readDigest, resetMalformedDigest, setDigest } from '../digest-ledger'
+import { type DigestLedger, resetMalformedDigest, setDigest } from '../digest-ledger'
 import { digestOrigin } from '../providers'
+import { digestQuery } from './chesly-schedule'
 import { Approval } from './chesly-settings'
 import { evValue, Hint, WarnCard } from './common'
 import { useEnv } from './env'
@@ -28,7 +28,7 @@ export function DigestSettings({ settings }: { settings: Settings }) {
   const [retry, refresh] = useState(0)
   const [status, set] = useState<{ row?: DigestLedger | undefined } | null>()
   useLayoutEffect(() => {
-    const sub = liveQuery(() => readDigest(store.db)).subscribe({ next: (row) => set({ row }), error: () => set(null) })
+    const sub = digestQuery(store.db).subscribe({ next: (row) => set({ row }), error: () => set(null) })
     return () => sub.unsubscribe()
   }, [store, settings, retry])
   const row = status?.row
