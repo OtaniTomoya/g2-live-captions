@@ -320,3 +320,45 @@ it('blocks mic activation when the notice is masked', async () => {
   expect(verify).not.toHaveBeenCalled()
   expect(start).not.toHaveBeenCalled()
 })
+it('ignores late mic readiness from a cancelled attempt while retrying', async () => {
+  const { tap, start, stop, shows, frames } = await filterPrompt()
+  let ready!: (ok: boolean) => void
+  start.mockReturnValueOnce(
+    new Promise((resolve) => {
+      ready = resolve
+    }),
+  )
+  tap()
+  await shows('準備中')
+  tap()
+  await shows('失敗')
+  reader.input({ kind: 'doubleClick' })
+  reader.input({ kind: 'scrollUp' })
+  tap()
+  await shows('録音中')
+  ready(true)
+  await Promise.resolve()
+  tap()
+  await shows('1件')
+  expect(stop).toHaveBeenCalledTimes(2)
+  expect(frames.filter((s) => s.includes('録音中'))).toHaveLength(1)
+})
+it('does not expose results or restart until microphone shutdown succeeds', async () => {
+  const { tap, start, stop, shows, exit, frames } = await filterPrompt()
+  let stopped!: (ok: boolean) => void
+  stop.mockReturnValueOnce(
+    new Promise((resolve) => {
+      stopped = resolve
+    }),
+  )
+  tap()
+  await shows('録音中')
+  tap()
+  await shows('終了中')
+  tap()
+  stopped(false)
+  await vi.waitFor(() => expect(exit).toHaveBeenCalledOnce())
+  expect(start).toHaveBeenCalledOnce()
+  expect(stop).toHaveBeenCalledOnce()
+  expect(frames.join('')).not.toContain('検索結果')
+})

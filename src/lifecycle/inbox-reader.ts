@@ -1,4 +1,5 @@
 import { liveQuery } from 'dexie'
+import { createActor, createMachine, fromPromise } from 'xstate'
 import { type Discovery, discoverChesly, listCheslyChats, listCheslyMessages } from '../chesly'
 import { queryInbox } from '../chesly-inboxes'
 import { type Chat, filterChats, type Inbox, spokenFilter } from '../chesly-messages'
@@ -37,13 +38,46 @@ export class InboxReader {
   private readonly job = new AbortController()
   private readonly settings: Settings
   private view: View = { items: [], at: 0 }
-  private busy = false
   private recording: Dictation | undefined
-  private stopping = false
-  private opening = false
   private masked = false
+  private readonly flow = createActor(
+    createMachine({
+      initial: 'idle',
+      on: { dispose: '.disposed' },
+      states: {
+        idle: { on: { load: 'loading' } },
+        loading: { on: { prepare: 'opening', done: 'idle' } },
+        opening: {
+          invoke: {
+            src: fromPromise(async ({ signal }) => (await this.voice?.start()) && !signal.aborted && this.verify()),
+            onDone: [
+              { guard: ({ event }) => !!event.output && this.current(), target: 'recording' },
+              { target: 'cancelling' },
+            ],
+            onError: 'cancelling',
+          },
+          on: { tap: 'cancelling', release: 'stopping' },
+        },
+        recording: {
+          entry: () => {
+            const record = recognition(this.settings)
+            if (record) this.recording?.start((emit) => this.voice!.create(record, emit))
+            else this.recording?.cancel()
+          },
+          on: { tap: { target: 'stopping', actions: () => this.recording?.finish() }, release: 'stopping' },
+        },
+        cancelling: { entry: () => this.recording?.cancel(), on: { release: 'stopping' } },
+        stopping: { on: { done: 'idle' } },
+        disposed: { type: 'final', entry: () => this.recording?.cancel() },
+      },
+    }),
+  )
+  private get busy() {
+    return !this.flow.getSnapshot().matches('idle')
+  }
   get capturing() {
-    return !!this.recording
+    const state = this.flow.getSnapshot()
+    return state.matches('opening') || state.matches('recording')
   }
   constructor(
     private deps: Deps,
@@ -52,6 +86,8 @@ export class InboxReader {
     private voice?: Voice,
   ) {
     this.settings = deps.getSettings()
+    this.flow.subscribe(() => this.draw())
+    this.flow.start()
   }
   private current = () =>
     !this.job.signal.aborted &&
@@ -117,7 +153,7 @@ export class InboxReader {
   }
   dispose() {
     this.job.abort()
-    this.recording?.cancel()
+    this.flow.send({ type: 'dispose' })
     this.view = { at: 0, items: [] }
   }
   input(g: Gesture) {
@@ -129,10 +165,7 @@ export class InboxReader {
       return this.draw()
     }
     if (this.busy) {
-      if (g.kind === 'click') {
-        if (this.opening) this.recording?.cancel()
-        else this.recording?.finish()
-      }
+      if (g.kind === 'click' && this.capturing) this.flow.send({ type: 'tap' })
       return
     }
     if (g.kind === 'click' && this.masked) return
@@ -145,8 +178,7 @@ export class InboxReader {
   }
   private async load(read: () => Promise<Item[]>, replace = false) {
     if (this.busy || !this.current()) return
-    this.busy = true
-    this.draw()
+    this.flow.send({ type: 'load' })
     try {
       const items = await read()
       if (!(await this.verify())) return this.close()
@@ -164,8 +196,7 @@ export class InboxReader {
           : ['受信箱の取得に失敗しました', 'スマホで接続と許可を確認']
       this.view = { at: 0, items: [{ lines }], back: this.prompt() }
     } finally {
-      this.busy = false
-      this.draw()
+      this.flow.send({ type: 'done' })
     }
   }
   private get source() {
@@ -243,28 +274,14 @@ export class InboxReader {
       return [{ lines: ['音声認識の設定とマイクを確認'] }]
     let closed = Promise.resolve(true)
     const job = new Dictation(this.settings, () => {
-      this.stopping = true
       closed = voice.stop().catch(() => false)
-      this.draw()
+      this.flow.send({ type: 'release' })
     })
-    this.opening = true
     this.recording = job
-    this.draw()
-    void voice
-      .start()
-      .then(async (ok) => {
-        if (!ok || this.recording !== job || this.stopping || !(await this.verify())) return job.cancel()
-        if (this.recording !== job || this.stopping || !this.current()) return job.cancel()
-        this.opening = false
-        job.start((emit) => voice.create(record, emit))
-        this.draw()
-      })
-      .catch(() => job.cancel())
+    this.flow.send({ type: 'prepare' })
     const result = await job.result
-    this.opening = false
     this.recording = undefined
     const ok = await closed
-    this.stopping = false
     if (!ok) {
       this.close()
       return []
@@ -322,17 +339,19 @@ export class InboxReader {
     const item = items[at]
     if (!item) return
     const marker = pageMarker(at, items.length)
-    const main = this.stopping
-      ? '音声入力を終了中'
-      : this.opening
-        ? 'マイク準備中　タップで取消'
-        : this.recording
-          ? '録音中　タップで停止'
-          : this.busy
-            ? R.loading
-            : pages
-              ? item.lines[0]!
-              : item.lines.map((s) => fitLine(s, width)).join('\n')
+    const state = this.flow.getSnapshot()
+    const main =
+      state.matches('stopping') || state.matches('cancelling')
+        ? '音声入力を終了中'
+        : state.matches('opening')
+          ? 'マイク準備中　タップで取消'
+          : state.matches('recording')
+            ? '録音中　タップで停止'
+            : this.busy
+              ? R.loading
+              : pages
+                ? item.lines[0]!
+                : item.lines.map((s) => fitLine(s, width)).join('\n')
     const footer = fitLine(
       this.busy ? '2回で終了' : marker + ' ' + (item.open ? R.choose : R.back),
       roleInnerWidth(layout, 'footer'),
