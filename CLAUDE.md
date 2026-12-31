@@ -321,3 +321,4 @@ module.
 - §302 src/ui/digest-settings.tsx and chesly-settings.tsx manage independent mail consent. chesly-schedule.ts serializes foreground runs. See test/chesly-schedule.test.ts.
 - §303 src/ui/chesly-ask.tsx uses the inbox field in src/ui/dictation.tsx. See test/chesly-reader.test.ts.
 - §304 ChatList in src/ui/chesly-reader.tsx reuses session search normalization and reviewed dictation. See test/chesly-reader.test.ts.
+- §305 Manual chat pagination in src/chesly.ts and src/ui/chesly-reader.tsx. See test/chesly-reader.test.ts.

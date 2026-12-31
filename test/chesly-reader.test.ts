@@ -35,7 +35,7 @@ import { readPrimary } from '../src/calendar'
 import { chatPage } from '../src/chesly-messages'
 import { matches } from '../src/ui/chesly-match'
 
-async function open(live = false, agenda?: Agenda, chats = [chat]) {
+async function open(live = false, agenda?: Agenda, chats = [chat], cursor: string | null = null) {
   const mock = vi.fn(async (url: string) => {
     const path = new URL(url).pathname
     if (path === '/v1/me')
@@ -47,7 +47,19 @@ async function open(live = false, agenda?: Agenda, chats = [chat]) {
           { id: 'acct_a', network: 'email', status: 'connected', display_name: 'メール' },
         ],
       })
-    if (path === '/v1/chats') return Response.json({ chats, next_cursor: null })
+    if (path === '/v1/chats') {
+      const after = new URL(url).searchParams.get('cursor')
+      if (after === 'excluded') return Response.json({ chats: [{ ...chat, is_archived: true }], next_cursor: 'last' })
+      if (after)
+        return Response.json({
+          chats: [
+            { ...chat, id: 'chat_2', name: '旧友' },
+            { ...chat, id: 'chat_3' },
+          ],
+          next_cursor: null,
+        })
+      return Response.json({ chats, next_cursor: cursor })
+    }
     if (path === '/v1/chats/chat_1') return Response.json(chat)
     if (path === '/v1/chats/chat_1/messages') return Response.json({ messages: [message], next_cursor: null })
     throw Error()
@@ -644,3 +656,70 @@ it.each(['apply', '．', '｡', 'discard', 'hide', 'refresh', 'live'])(
     expect(mock).toHaveBeenCalledTimes(9)
   },
 )
+
+const advanceChats = () => click(byText('次のチャット一覧を取得', 'ion-button'))
+it.each(['a+b&account_id=other#?', 'excluded'])(
+  'pages only within the selected inbox, retaining a local filter: %s',
+  async (cursor) => {
+    const { mock } = await open(true, undefined, [chat], cursor)
+    expect(top().textContent).not.toContain(cursor)
+    await input($('ion-input[label="チャット名またはID"]'), '旧友')
+    await advanceChats()
+    await vi.waitFor(() => expect(top().textContent).toContain('2ページ目'))
+    expect(mock.mock.calls.slice(5).map(([url]) => new URL(url).pathname)).toEqual([
+      '/v1/me',
+      '/v1/accounts',
+      '/v1/chats',
+    ])
+    expect([...new URL(mock.mock.calls[7]![0]).searchParams]).toEqual([
+      ['account_id', 'acct_a'],
+      ['network', 'email'],
+      ['archived', 'false'],
+      ['limit', '50'],
+      ['cursor', cursor],
+    ])
+    if (cursor === 'excluded') {
+      expect(top().textContent).toContain('表示できる項目がありません')
+      await advanceChats()
+      await vi.waitFor(() => expect(top().textContent).toContain('3ページ目'))
+    }
+    expect(top().textContent).toContain('chat_2')
+    expect(top().textContent).not.toContain('chat_1')
+    expect(top().textContent).not.toContain('chat_3')
+    expect(top().textContent).not.toContain('次のチャット一覧を取得')
+    expect(mock).toHaveBeenCalledTimes(cursor === 'excluded' ? 11 : 8)
+  },
+)
+it('never forwards a credential as cursor', async () => {
+  const { mock } = await open(false, undefined, [chat], apiKey)
+  await advanceChats()
+  await vi.waitFor(() => expect(top().textContent).toContain('安全に表示できない'))
+  expect(mock.mock.calls.some(([url]) => url.includes(apiKey))).toBe(false)
+})
+it('locks paging during dictation and drops the cursor on revocation', async () => {
+  const { mock, h } = await open(true, undefined, [chat], 'opaque')
+  h.env.controller.dictate = vi.fn(() => ({ finish: vi.fn(), cancel: vi.fn(), result: new Promise<never>(() => {}) }))
+  await click($('[data-testid=begin-voice]'))
+  await advanceChats()
+  expect(mock).toHaveBeenCalledTimes(5)
+  await h.db.modes.update(h.controller.getState().live!.mode.id, { inboxes: undefined })
+  await vi.waitFor(() => expect(top().textContent).not.toContain('次のチャット一覧を取得'))
+  expect(mock).toHaveBeenCalledTimes(5)
+})
+it('shows meeting matching scope on the last page', async () => {
+  const agenda = new Agenda()
+  vi.spyOn(agenda, 'generation', 'get').mockReturnValue(revision)
+  vi.spyOn(agenda, 'snapshot').mockReturnValue(await meeting(['別人']))
+  const { mock } = await open(false, agenda, [chat], 'last')
+  await advanceChats()
+  await vi.waitFor(() => expect(top().textContent).toContain('2ページ目'))
+  await click(byText('会議前の照合を有効にする', 'ion-button'))
+  expect(top().textContent).toContain('2ページ目だけを照合')
+  expect(mock).toHaveBeenCalledTimes(8)
+})
+it('blocks a cursor that URL encoding would change', async () => {
+  const { mock } = await open(false, undefined, [chat], 'abc\ud800')
+  await advanceChats()
+  await vi.waitFor(() => expect(top().textContent).toContain('安全に表示できない'))
+  expect(mock).toHaveBeenCalledTimes(7)
+})
