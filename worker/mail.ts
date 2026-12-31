@@ -40,6 +40,7 @@ export function mailRoute<T extends MailEnv>(
   key: z.ZodString,
   commands: z.ZodType,
   fingerprint: (env: T) => Promise<string>,
+  immediate = false,
 ) {
   return {
     async fetch(req: Request, env: T) {
@@ -49,6 +50,7 @@ export function mailRoute<T extends MailEnv>(
         'X-Content-Type-Options': 'nosniff',
       })
       const fail = (status: number) => Response.json({ error: 'unavailable' }, { status, headers })
+      let uncertain = false
       try {
         if (
           req.url !== env.SERVICE_ORIGIN + path ||
@@ -72,16 +74,18 @@ export function mailRoute<T extends MailEnv>(
           !(crypto.subtle as unknown as WorkerCrypto).timingSafeEqual(bytes(secret.slice(7)), bytes(env.MAIL_KEY))
         )
           return fail(403)
-        const cmd = commands.parse(await fields(req))
+        const input = await fields(req, immediate)
+        const cmd = commands.parse(input)
         const queue = env.QUEUE.getByName('owner')
+        uncertain = immediate && input.action === 'deliver'
         const result = await queue.fetch('https://internal.invalid/', {
           method: 'POST',
           body: JSON.stringify({ cmd, config }),
         })
-        if (!result.ok) return fail(503)
+        if (!result.ok) return uncertain ? Response.json({ state: 'unknown' }, { headers }) : fail(503)
         return Response.json(await result.json(), { headers })
       } catch {
-        return fail(400)
+        return uncertain ? Response.json({ state: 'unknown' }, { headers }) : fail(400)
       }
     },
   }

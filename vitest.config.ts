@@ -54,7 +54,7 @@ export default defineConfig({
                 APP_ORIGIN: 'https://app.invalid',
                 SERVICE_ORIGIN: 'https://digest.invalid',
                 ZONE: 'Asia/Tokyo',
-                MAIL_KEY: 'g2dg_' + 'a'.repeat(43),
+                MAIL_KEY: 'g2dg_' + 'A'.repeat(43),
               },
             },
           }),

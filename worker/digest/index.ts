@@ -6,7 +6,7 @@ import { type MailEnv, mailPin, mailRoute } from '../mail'
 export interface Env extends MailEnv {
   ZONE: string
 }
-const key = z.string().regex(/^g2dg_[A-Za-z0-9_-]{43}$/)
+const key = z.string().regex(/^g2dg_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)
 const title = z
   .string()
   .min(1)
@@ -36,7 +36,7 @@ const fingerprint = (env: Env) => {
   new Intl.DateTimeFormat('en', { timeZone: env.ZONE })
   return mailPin(env, key, [env.ZONE])
 }
-export default mailRoute('/digest', key, command, fingerprint)
+export default mailRoute('/digest', key, command, fingerprint, true)
 function fresh(cmd: Delivery, zone: string, now: number) {
   if (Math.abs(now - Number(cmd.issued)) > 60000) return false
   const parts = new Intl.DateTimeFormat('en-US', {

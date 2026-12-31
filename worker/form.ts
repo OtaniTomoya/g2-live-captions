@@ -2,14 +2,17 @@ export function unique(params: URLSearchParams) {
   if (new Set(params.keys()).size !== params.size) throw new Error()
   return Object.fromEntries(params)
 }
-export async function fields(req: Request) {
+export async function fields(req: Request, strictEncoding = false) {
   if (
     req.method !== 'POST' ||
     req.headers.get('Content-Type')?.split(';')[0] !== 'application/x-www-form-urlencoded' ||
     !req.body
   )
     throw new Error()
-  return unique(new URLSearchParams(await boundedText(req.body, 16384)))
+  const raw = await boundedText(req.body, 16384)
+  // URLSearchParams alone silently substitutes U+FFFD for malformed escaped UTF-8.
+  if (strictEncoding) decodeURIComponent(raw)
+  return unique(new URLSearchParams(raw))
 }
 export async function boundedText(body: ReadableStream<Uint8Array>, limit: number, ignoreBOM = false) {
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM }).decode(await boundedBytes(body, limit))

@@ -12,6 +12,7 @@ function request(
   options: Record<string, string> = {},
   target = url,
   method = 'POST',
+  service = env,
 ) {
   return worker.fetch(
     new Request(target, {
@@ -25,7 +26,7 @@ function request(
       },
       ...(method === 'OPTIONS' ? {} : { body: typeof body === 'string' ? body : new URLSearchParams(body) }),
     }),
-    env,
+    service,
   )
 }
 const sent = vi.fn<DigestQueue['send']>()
@@ -131,4 +132,23 @@ it('keeps the interval barrier after a zone change and rejects clock rollback', 
   expect(await state(start + 86400000)).toBe('blocked')
   expect(await state(start - 86400000)).toBe('blocked')
   expect(await state(start + 25 * 3600000)).toBe('accepted')
+})
+
+it('rejects noncanonical keys and malformed percent encoding before claiming', async () => {
+  const bad = { ...env, MAIL_KEY: 'g2dg_' + 'a'.repeat(43) }
+  expect((await request(body(), { Authorization: 'Bearer ' + bad.MAIL_KEY }, url, 'POST', bad)).ok).toBe(false)
+  const fields = new URLSearchParams(body())
+  fields.delete('items')
+  expect((await request(fields + '&items=%5B%22%FF%22%5D')).ok).toBe(false)
+  expect(await state()).toBe('accepted')
+})
+it('reports uncertainty when the queue response is lost after handoff', async () => {
+  const original = DigestQueue.prototype.fetch
+  vi.spyOn(DigestQueue.prototype, 'fetch').mockImplementationOnce(async function (this: DigestQueue, req) {
+    await original.call(this, req)
+    return new Response('broken')
+  })
+  expect(await state()).toBe('unknown')
+  expect(await state()).toBe('blocked')
+  expect(sent).toHaveBeenCalledOnce()
 })
