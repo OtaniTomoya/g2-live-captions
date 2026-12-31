@@ -1545,3 +1545,6 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 ### §310 Idle inbox
 - Enable the optional idle inbox tool on a test account. Check explicit acquisition, rapid taps, same-name chats, page transitions, long Japanese messages, unsupported glyphs, URL omission, disconnect, background and five-minute expiry. Verify return to tools without stale content or microphone activation.
+
+### §311 Voice filter
+- Scroll up from first chat. Verify local/cloud notice, no audio until tap, 20s cutoff, manual stop, Japanese punctuation, duplicate and zero matches, back to full list. Check mic off on exit, background, settings change and timeout. Verify no new Chesly requests until selecting a match.

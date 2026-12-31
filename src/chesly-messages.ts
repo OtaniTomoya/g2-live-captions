@@ -113,3 +113,18 @@ export function checkedChat(input: unknown, inbox: Inbox, unsafe: Unsafe) {
   if (!eligible(c) || !belongs(c, inbox) || unsafe(c.id) || unsafe(c.name ?? '')) throw new Error('changed')
   return c
 }
+
+export function spokenFilter(text: string) {
+  return (
+    text
+      .normalize('NFKC')
+      .trim()
+      .replace(/[。.!?]+$/u, '')
+      .trim() || text
+  )
+}
+export function filterChats(rows: Chat[], query: string) {
+  const key = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s/gu, '')
+  const needle = key(query)
+  return rows.filter((c) => !needle || key(c.name ?? '').includes(needle) || key(c.id).includes(needle))
+}
