@@ -20,7 +20,7 @@ import {
   todoistRecord,
   validResetId,
 } from '../config'
-import { publishDashboard } from '../dashboard-data'
+import { type DashboardAgenda, publishDashboard } from '../dashboard-data'
 import { readDashboard, resetDashboard, revokeDashboard } from '../dashboard-permission'
 import { bindDashboard, watchDashboard } from '../dashboard-refresh'
 import { DashboardCleanupError, dashboardWarning } from '../dashboard-storage'
@@ -726,7 +726,7 @@ export class AppStore {
     const edit = <T>(fn: () => Promise<T>) => (active() ? fn() : Promise.reject(new ExpiredScreen()))
     return {
       active,
-      observeDashboard: (controller: AppController, warn: (reason?: 'stale') => void) => {
+      observeDashboard: (controller: AppController, warn: (reason?: 'stale') => void, agenda?: DashboardAgenda) => {
         const native = this.kv.dashboard
         const origin = dashboardOrigin()
         if (!native || !origin || typeof navigator.locks?.request !== 'function') return
@@ -744,6 +744,7 @@ export class AppStore {
               (settings) => this.vaultSettingsCurrent(settings),
               signal,
               warn,
+              agenda,
             ),
         )
       },
@@ -755,10 +756,17 @@ export class AppStore {
         tasks: boolean,
         recap: boolean,
         owned: () => boolean,
+        event?: { generation: string; agenda: DashboardAgenda },
       ) =>
         edit(async () => {
           const settings = this.data.settings
-          if (!this.kv.dashboard || settings.privateMode || (!tasks && !recap)) throw Error()
+          if (
+            !this.kv.dashboard ||
+            settings.privateMode ||
+            (!tasks && !recap && !event) ||
+            (event && event.generation !== settings.calendar?.generation)
+          )
+            throw Error()
           const grant = {
             id: 'current',
             state: 'active',
@@ -766,6 +774,7 @@ export class AppStore {
             origin,
             tasks,
             recap,
+            ...(event && { calendar: event.generation }),
           } as const
           const current = () =>
             active() &&
@@ -782,6 +791,7 @@ export class AppStore {
             current,
             () => this.vaultSettingsCurrent(settings),
             { expected },
+            event?.agenda,
           )
         }),
       disableDashboard: (generation: string, expected: 'pending' | 'active') =>
@@ -799,7 +809,7 @@ export class AppStore {
               active(),
           )
         }),
-      refreshDashboard: (generation: string, owned: () => boolean) =>
+      refreshDashboard: (generation: string, owned: () => boolean, agenda?: DashboardAgenda) =>
         edit(async () => {
           const settings = this.data.settings
           const grant = await readDashboard(this.db)
@@ -811,8 +821,15 @@ export class AppStore {
             settings === this.data.settings &&
             grant.origin === dashboardOrigin() &&
             !document.hidden
-          await publishDashboard(this.db, this.kv.dashboard, settings, grant, current, () =>
-            this.vaultSettingsCurrent(settings),
+          await publishDashboard(
+            this.db,
+            this.kv.dashboard,
+            settings,
+            grant,
+            current,
+            () => this.vaultSettingsCurrent(settings),
+            undefined,
+            agenda,
           )
         }),
       refreshStorage: async () => {

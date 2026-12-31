@@ -1,10 +1,18 @@
 import { z } from 'zod'
+import { validResetId } from './config'
 import type { DashboardStorage } from './dashboard-storage'
 import type { AppDB } from './db'
 
 const core = { id: z.literal('current'), generation: z.uuid() }
 const row = z.discriminatedUnion('state', [
-  z.strictObject({ ...core, state: z.literal('active'), origin: z.string(), tasks: z.boolean(), recap: z.boolean() }),
+  z.strictObject({
+    ...core,
+    state: z.literal('active'),
+    origin: z.string(),
+    tasks: z.boolean(),
+    recap: z.boolean(),
+    calendar: z.string().refine(validResetId).optional(),
+  }),
   z.strictObject({ ...core, state: z.literal(['pending', 'off']) }),
 ])
 export type DashboardPermission = z.infer<typeof row>

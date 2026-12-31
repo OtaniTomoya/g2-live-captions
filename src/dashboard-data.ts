@@ -1,3 +1,6 @@
+import type { Agenda } from './agenda'
+export type DashboardAgenda = Pick<Agenda, 'dashboardStart'> & { subscribe: (fn: () => void) => () => void }
+
 import type { Settings } from './config'
 import { dashboardBrief } from './dashboard'
 import { type DashboardPermission, readDashboard } from './dashboard-permission'
@@ -6,7 +9,14 @@ import type { Recap } from './recap'
 import { readPolicy } from './retention'
 
 type Picked = Extract<DashboardPermission, { state: 'active' }>
-export async function dashboardData(db: AppDB, settings: Settings, at: number, grant: Picked, staging = false) {
+export async function dashboardData(
+  db: AppDB,
+  settings: Settings,
+  at: number,
+  grant: Picked,
+  staging = false,
+  agenda?: DashboardAgenda,
+) {
   return db.transaction(
     'r',
     [
@@ -25,7 +35,8 @@ export async function dashboardData(db: AppDB, settings: Settings, at: number, g
         current.generation !== grant.generation ||
         current.origin !== grant.origin ||
         current.recap !== grant.recap ||
-        current.tasks !== grant.tasks
+        current.tasks !== grant.tasks ||
+        current.calendar !== grant.calendar
       )
         throw Error()
       const tasks = grant.tasks ? await db.tasks.toArray() : null
@@ -43,7 +54,13 @@ export async function dashboardData(db: AppDB, settings: Settings, at: number, g
             recap = latest
         }
       }
-      return dashboardBrief(settings, at, tasks, grant.recap ? (recap ?? null) : undefined)
+      const start =
+        grant.calendar === undefined
+          ? undefined
+          : grant.calendar === settings.calendar?.generation
+            ? (agenda?.dashboardStart(grant.calendar, Date.now()) ?? null)
+            : null
+      return dashboardBrief(settings, at, tasks, grant.recap ? (recap ?? null) : undefined, start)
     },
   )
 }
@@ -58,6 +75,7 @@ export async function publishDashboard(
   current: () => boolean,
   verified: () => Promise<boolean>,
   initial?: { expected: string | undefined },
+  agenda?: DashboardAgenda,
 ) {
   let at: number | undefined
   async function guard() {
@@ -81,7 +99,7 @@ export async function publishDashboard(
     async () => {
       await guard()
       at ??= Date.now()
-      const text = await dashboardData(db, settings, at, grant, !!initial)
+      const text = await dashboardData(db, settings, at, grant, !!initial, agenda)
       if (!current()) throw Error()
       return text
     },

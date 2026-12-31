@@ -1,6 +1,6 @@
 import { liveQuery } from 'dexie'
 import type { Settings } from './config'
-import { dashboardData, publishDashboard } from './dashboard-data'
+import { type DashboardAgenda, dashboardData, publishDashboard } from './dashboard-data'
 import {
   type DashboardPermission,
   readDashboard,
@@ -19,6 +19,7 @@ export function watchDashboard(
   verified: (settings: Settings) => Promise<boolean>,
   signal: AbortSignal,
   warn: (reason?: 'stale') => void,
+  agenda?: DashboardAgenda,
 ) {
   const settings = get()
   const current = () => !signal.aborted && settings === get()
@@ -31,16 +32,33 @@ export function watchDashboard(
     let stale = false
     try {
       if (grant.origin !== origin) throw Error()
-      await publishDashboard(db, native, settings, grant, current, async () => {
-        const matches = await verified(settings)
-        if (!matches) stale = true
-        return matches
-      })
+      await publishDashboard(
+        db,
+        native,
+        settings,
+        grant,
+        current,
+        async () => {
+          const matches = await verified(settings)
+          if (!matches) stale = true
+          return matches
+        },
+        undefined,
+        agenda,
+      )
       last = key
     } catch {
       last = ''
       if (!current() || queued) return
       if (stale) return warn('stale')
+      // A change can abort a staged write before liveQuery delivers the update.
+      const fresh = await projection()
+      if (!current() || queued) return
+      if (fresh?.grant && fresh.grant.generation === grant.generation && key !== publicationKey(fresh)) {
+        latest = fresh
+        queued = true
+        return
+      }
       try {
         await revokeDashboard(db, native, grant.generation)
       } catch {}
@@ -60,7 +78,7 @@ export function watchDashboard(
             await recoverDashboard(db, native, origin)
           } catch {}
           if (current()) warn()
-        } else if (next?.grant) await update(next.grant, next.key)
+        } else if (next?.grant) await update(next.grant, publicationKey(next))
         else last = ''
       }
     } finally {
@@ -72,12 +90,18 @@ export function watchDashboard(
     if (grant === null) return null
     if (grant?.state === 'pending') return { pending: grant.generation }
     if (grant?.state !== 'active') return
-    const value = grant.origin === origin ? await dashboardData(db, settings, at, grant).catch(() => null) : null
+    const value =
+      grant.origin === origin ? await dashboardData(db, settings, at, grant, false, agenda).catch(() => null) : null
     return { grant, key: grant.generation + value }
   }
   let latest: Awaited<ReturnType<typeof projection>>
   if (!current()) return
   let first = true
+  function publicationKey(value: { grant: Extract<DashboardPermission, { state: 'active' }>; key: string }) {
+    const id = value.grant.calendar
+    if (!id || id !== settings.calendar?.generation) return value.key
+    return JSON.stringify([value.key, agenda?.dashboardStart(id, Date.now()), new Date().getTimezoneOffset()])
+  }
   const sub = liveQuery(projection).subscribe({
     next: (value) => {
       const resume = first
@@ -96,7 +120,19 @@ export function watchDashboard(
       if (current()) warn()
     },
   })
-  signal.addEventListener('abort', () => sub.unsubscribe(), { once: true })
+  const off = agenda?.subscribe(() => {
+    if (!current() || !latest?.grant?.calendar || last === publicationKey(latest)) return
+    queued = true
+    void drain()
+  })
+  signal.addEventListener(
+    'abort',
+    () => {
+      off?.()
+      sub.unsubscribe()
+    },
+    { once: true },
+  )
 }
 
 import type { AppController } from './ui/controller'

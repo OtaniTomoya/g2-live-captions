@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
 import { afterEach, expect, it, vi } from 'vitest'
+import { Agenda } from '../src/agenda'
 import { briefKey, versionKey } from '../src/dashboard-package'
 import { dashboardStorage } from '../src/dashboard-storage'
 import { DASHBOARD_ORIGINS } from '../src/providers'
-import { $, byText, click, harness, ion, memStore, top } from './helpers/ui'
+import { $, byText, click, configured, harness, ion, memStore, top } from './helpers/ui'
 
 const site = 'https://dashboard.example.invalid'
 const origins = DASHBOARD_ORIGINS as Set<string>
@@ -12,7 +13,7 @@ afterEach(() => {
   origins.delete(site)
   vi.unstubAllGlobals()
 })
-async function setup() {
+async function setup(agenda?: Agenda) {
   origins.add(site)
   vi.stubGlobal('origin', 'https://app.example.invalid')
   const locks = { request: (_name: string, work: () => Promise<void>) => work() } as LockManager
@@ -20,14 +21,27 @@ async function setup() {
     'navigator',
     Object.create(navigator, { userAgent: { value: navigator.userAgent }, locks: { value: locks } }),
   )
-  const h = await harness()
+  const h = agenda
+    ? await harness(
+        {
+          ...configured(),
+          calendar: {
+            origin: 'https://calendar.invalid',
+            generation: '1-2-3-4',
+            envelope: 'A'.repeat(16) + '.' + 'b'.repeat(32),
+          },
+        },
+        '9.9.9',
+        agenda,
+      )
+    : await harness()
   const local = memStore()
   h.kv.dashboard = dashboardStorage(local, local, local, locks)
   h.env.nav.selectTab('settings')
   await vi.waitFor(() => expect($('[data-testid="nav-dashboard"]')).toBeTruthy())
   await click($('[data-testid="nav-dashboard"]'))
   await vi.waitFor(() => expect(top().textContent).toContain('オフ'))
-  await ion(byText('やること', 'ion-toggle'), 'ionChange', { checked: true })
+  if (!agenda) await ion(byText('やること', 'ion-toggle'), 'ionChange', { checked: true })
   return { ...h, local }
 }
 it('requires confirmation for local tasks and erases on disable', async () => {
@@ -197,4 +211,23 @@ it('manual cleanup cannot revoke a publication that has just committed', async (
   await expect(disable.mock.results[0]?.value).rejects.toThrow()
   expect((await h.db.dashboard.get('current'))?.state).toBe('active')
   expect(h.local.data[briefKey]).toBe('更新済み')
+})
+
+it('requires separate consent for local start time alone', async () => {
+  const agenda = new Agenda()
+  vi.spyOn(agenda, 'generation', 'get').mockReturnValue('1-2-3-4')
+  vi.spyOn(agenda, 'bind').mockReturnValue(() => {})
+  const read = vi.spyOn(agenda, 'dashboardStart').mockReturnValue(+new Date(2027, 0, 1, 17, 31))
+  const h = await setup(agenda)
+  const toggle = byText('次の予定の時刻', 'ion-toggle')
+  expect(toggle.hasAttribute('checked')).toBe(false)
+  await ion(toggle, 'ionChange', { checked: true })
+  h.overlays.confirmAnswers.push(false)
+  await click(byText('表示内容を確認して許可'))
+  expect(read).not.toHaveBeenCalled()
+  expect(h.overlays.confirmMessages.at(-1)).toContain('翌日')
+  await click(byText('表示内容を確認して許可'))
+  await vi.waitFor(() => expect(top().textContent).toContain('オン'))
+  expect(h.local.data[briefKey]?.split('\n').slice(1)).toEqual(['次の予定 17:31'])
+  expect(await h.db.dashboard.get('current')).toMatchObject({ calendar: '1-2-3-4', tasks: false, recap: false })
 })

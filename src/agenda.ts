@@ -90,6 +90,17 @@ export class Agenda {
     s.checked = now
     return true
   }
+  dashboardStart(generation: string, now: number) {
+    if (!generation || this.generation !== generation) return null
+    const snapshot = this.snapshot()
+    if (snapshot.phase !== 'ready' || snapshot.now > now || localDay(snapshot.now) !== localDay(now)) return null
+    let first = Infinity
+    for (const event of snapshot.events) {
+      if (!event.allDay && event.start > now && event.start < first && localDay(event.start) === localDay(now))
+        first = event.start
+    }
+    return Number.isFinite(first) ? first : null
+  }
   context() {
     const now = Date.now()
     if (this.state.phase !== 'ready') return ''
