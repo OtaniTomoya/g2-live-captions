@@ -1541,3 +1541,4 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 ### §309 All-member confirmation
 - Consenting test group only. Check both acknowledgements reset on edit, group name, ID, count, warning, blocked send on member change or missing count and single POST on approval. No email send even for a group thread.
+- Check the full consent text at narrow width and with enlarged fonts. Reject messages carrying email headers even with a contradictory network.

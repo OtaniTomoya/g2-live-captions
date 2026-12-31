@@ -303,3 +303,11 @@ it.each([undefined, 3])('requires explicit approval for the exact group size %s'
   expect(await review.confirm(4)).toBe('blocked')
   expect(mock).not.toHaveBeenCalled()
 })
+it.each([null, '件名'])('keeps email metadata copy-only even on a non-email group: %s', async (subject) => {
+  const { full, direct, mock } = await replyFixture()
+  const group = { ...direct, type: 'group' as const, member_count: 4 }
+  const row = (await messagePage({ messages: [{ ...message, email: { subject } }], next_cursor: null }, group, unsafe))
+    .rows[0]!
+  expect(prepareReply(full, group, row, '了解')).toBeNull()
+  expect(mock).not.toHaveBeenCalled()
+})

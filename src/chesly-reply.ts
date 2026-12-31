@@ -37,6 +37,7 @@ export function replyTarget(source: Source, chat: Chat, original: InboxMessage) 
     chat.network.toLowerCase() !== 'email' &&
     chat.network === source.inbox.network &&
     chat.account_id === source.inbox.id &&
+    !original.isEmail &&
     !original.sender.is_me &&
     !original.truncated &&
     visible(original.sender.name)

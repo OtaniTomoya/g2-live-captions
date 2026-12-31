@@ -126,13 +126,23 @@ export function ReplyEditor({
             60秒以内に確認してください。送信後は取り消せません。中断した場合は再送前に必ず Chesly で確認してください。
           </Hint>
           <ion-item>
-            <ion-checkbox checked={approved} disabled={busy} onionChange={(e: Event) => approve(evChecked(e))}>
+            <ion-checkbox
+              class="reply-approval"
+              checked={approved}
+              disabled={busy}
+              onionChange={(e: Event) => approve(evChecked(e))}
+            >
               宛先と返信全文を確認しました
             </ion-checkbox>
           </ion-item>
           {group && (
             <ion-item>
-              <ion-checkbox checked={everyone} disabled={busy} onionChange={(e: Event) => acknowledge(evChecked(e))}>
+              <ion-checkbox
+                class="reply-approval"
+                checked={everyone}
+                disabled={busy}
+                onionChange={(e: Event) => acknowledge(evChecked(e))}
+              >
                 このグループ全員への送信に同意します
               </ion-checkbox>
             </ion-item>

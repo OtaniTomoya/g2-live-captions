@@ -92,6 +92,7 @@ export async function messagePage(input: unknown, selected: Chat, unsafe: Unsafe
         id: m.id,
         sender: m.sender,
         subject,
+        ...(m.email && { isEmail: true }),
         text: excerpt,
         at: m.sent_at,
         edited: m.edited,

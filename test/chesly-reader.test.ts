@@ -1016,6 +1016,7 @@ it.each(['ok', 'missing', 'changed', 'early', 'email', 'invalid', 'read', 'faile
     const sendGroup = 'はい、グループ全員に送信'
     const mark = async (index: number) =>
       ion(top().querySelectorAll<HTMLElement>('ion-checkbox')[index]!, 'ionChange', { checked: true })
+    expect(top().querySelectorAll('ion-checkbox.reply-approval')).toHaveLength(2)
     await mark(0)
     await click(replyButton(sendGroup))
     expect(mock).toHaveBeenCalledTimes(9)
