@@ -1470,3 +1470,7 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 - With synthetic messages only, select one self promise, one incoming request and a dated email. Verify the destination, selected excerpts, task-only instruction, source numbers and exact quotes. Check that a truncated message cannot be submitted. Check no call on cancel and no history or automatic save.
 - Reject a forged quote, swapped sender, email deadline on chat, multiple dates and excess candidates. Check Japanese dates and empty results. Edit a title and date, double-tap add, then try an equivalent open title. Verify one local personal task and no external task write.
 - Change the source, revoke access or leave the foreground during review, generation and just before add. Confirm no stale candidate can be added. Check read failure, interrupted save and recovery via the task list.
+
+### §290 Daily Chesly ledger
+
+- Upgrade a v39 profile. Confirm normal manual extraction still works and no daily access, AI request or task creation occurs. Once the runner is connected, exercise two foreground views, revoke and re-enable, suspend before commit, move the clock back and restore to an empty profile. Check no duplicate runs and no restored permission.

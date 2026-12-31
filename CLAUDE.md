@@ -306,3 +306,4 @@ module.
 - §286 src/ui/chesly-ask.tsx previews selected messages. src/chesly-ask.ts projects them for src/phone-chat.ts with a fetch guard in src/llm/client.ts. See test/chesly-{projection,request,reader}.test.ts and test/llm-client.test.ts.
 - §287 src/agenda.ts supplies a time-only projection to src/dashboard-data.ts and src/dashboard-refresh.ts with opt-in in src/ui/dashboard-settings.tsx. See test/dashboard-next.test.ts.
 - §§288–289 src/chesly-suggestions.ts validates quoted evidence and dates. src/ui/chesly-suggestions.tsx reviews candidates and adds individual local tasks via src/tasks.ts. See test/chesly-{suggestions,request,reader}.test.ts.
+- §290 src/chesly-daily.ts provides the Dexie v40 daily consent and atomic task receipt. No runner yet. Tests in test/chesly-daily.test.ts and test/backup-commit.test.ts.

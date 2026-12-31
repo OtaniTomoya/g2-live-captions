@@ -421,3 +421,20 @@ it('never restores widget grants and invalidates older approval screens', async 
   expect(current?.generation).not.toBe(previous)
   expect(current?.generation).not.toBe(generation)
 })
+
+it('excludes daily permission and blocks restore until revoked', async () => {
+  const generation = crypto.randomUUID()
+  const row = {
+    id: 'current' as const,
+    generation,
+    grant: { revision: crypto.randomUUID(), target: 'a'.repeat(64), accounts: [{ id: 'acct_demo', network: 'email' }] },
+    last: null,
+  }
+  await db.cheslyDaily.put(row)
+  expect(new TextDecoder().decode((await run()).bytes)).not.toContain(generation)
+  await target.cheslyDaily.put(row)
+  await expect(restore()).rejects.toMatchObject({ reason: 'unavailable' })
+  await target.cheslyDaily.put({ ...row, grant: null })
+  await restore()
+  expect((await target.cheslyDaily.get('current'))?.generation).not.toBe(generation)
+})
