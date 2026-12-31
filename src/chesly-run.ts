@@ -209,6 +209,14 @@ export async function runDigest({
   try {
     const batch = await collect({ ...gate, ask }, row.grant.accounts, run)
     const items = batch.items
+      // Only the verified due field may supply the mail's deadline prefix.
+      .filter(
+        ({ title }) =>
+          !title
+            .normalize('NFKC')
+            .replace(/[\s\p{Default_Ignorable_Code_Point}]/gu, '')
+            .startsWith('期限'),
+      )
       .map(({ title, due }) => (due ? `期限 ${due}　${title}` : title))
       .filter((t) => digestTitle.safeParse(t).success)
     outcome = await deliverDigest(gate, service.connection, {

@@ -289,3 +289,16 @@ it('records uncertain delivery without retry', async () => {
   expect(await runDigest(job)).toBeUndefined()
   expect(posts).toHaveLength(2)
 })
+it.each(['期限 2026-12-26　提出', '期限：２０２６年１２月２６日 提出', '期 限 2026-12-26 提出'])(
+  'does not present an AI-generated deadline as verified: %s',
+  async (title) => {
+    const { job, posts, ask } = await morning()
+    ask.mockResolvedValue({
+      turn: { question: '候補', answer: { text: '1件' } },
+      suggestions: [{ kind: 'request', source: 1, title, quote: message.text, due: null }],
+    })
+    expect(await runDigest(job)).toBe('accepted')
+    expect(posts[1]?.get('items')).toBe('[]')
+    expect(posts[1]?.get('partial')).toBe('yes')
+  },
+)
