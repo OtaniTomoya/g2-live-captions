@@ -1488,3 +1488,7 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 - Upgrade v40 with existing tasks. Add synthetic Chesly tasks manually and automatically. Check only new open tasks due today trigger generic local notices, grouped without titles. Confirm phone and lens independently, including translation and a timed reminder taking priority. No mail or new network activity.
 - Verify foreground resume, private mode, midnight, zone change, cancellation, due edit, removal and interrupted lens delivery. Confirm stable delivery for four seconds, no repeats on reload, and no notification authorization after restoring a backup.
+
+### §294 Manual meeting preparation
+
+- Open a synthetic thread. Choose 会議前に本文を要約, check editable question, empty selection and no request. Edit, preview and cancel, then approve once. Verify only selected excerpts and question, no agenda, history or automatic reply. Background and verify dismissal.

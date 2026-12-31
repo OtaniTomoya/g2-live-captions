@@ -8,6 +8,9 @@ import { Suggestions } from './chesly-suggestions'
 import { evChecked, evValue, Hint, WarnCard } from './common'
 import { useData, useEnv } from './env'
 
+const meetingQuestion =
+  '会議に備えて、選んだ本文だけを根拠に、合意済みのこと・未解決の点・当日確認したい質問を短くまとめてください。抜粋にない人物関係や時系列を推測せず、不明な点や省略の影響を明示してください。'
+
 type Approval = {
   tasks?: 'email' | 'messages'
   question: string
@@ -243,6 +246,16 @@ export function ThreadAsk({ rows, chat, source }: Props) {
               }}
             >
               本文を選んで質問
+            </ion-button>
+            <ion-button
+              expand="block"
+              onClick={() => {
+                reset()
+                write(meetingQuestion)
+                edit(true)
+              }}
+            >
+              会議前に本文を要約
             </ion-button>
             <ion-button
               expand="block"

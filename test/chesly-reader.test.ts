@@ -166,7 +166,7 @@ it('distinguishes a sender named 自分 from the owner', async () => {
 
 import { input, ion } from './helpers/ui'
 
-it.each(['send', 'changed', 'cancel', 'hidden', 'revoked', 'pending', 'double', 'late', 'disconnect'])(
+it.each(['send', 'brief', 'changed', 'cancel', 'hidden', 'revoked', 'pending', 'double', 'late', 'disconnect'])(
   'asks only after explicit approval %s',
   async (kind) => {
     const { h, mock } = await open(true)
@@ -176,11 +176,15 @@ it.each(['send', 'changed', 'cancel', 'hidden', 'revoked', 'pending', 'double', 
     h.env.controller.askPhone = ask
     await click($('ion-item[button]'))
     await vi.waitFor(() => expect(top().textContent).toContain(message.text))
-    await click(byText('本文を選んで質問', 'ion-button'))
+    const before = mock.mock.calls.length
+    await click(byText(kind === 'brief' ? '会議前に本文を要約' : '本文を選んで質問', 'ion-button'))
+    expect(mock).toHaveBeenCalledTimes(before)
+    expect(top().textContent).toContain('質問に使う本文を選んでください')
     await ion($('ion-checkbox'), 'ionChange', { checked: true })
-    await input($('ion-textarea[label="本文への質問"]'), 'いつ')
+    if (kind !== 'brief') await input($('ion-textarea[label="本文への質問"]'), 'いつ')
     await click(byText('送信内容を確認', 'ion-button'))
     expect(ask).not.toHaveBeenCalled()
+    if (kind === 'brief') expect(top().textContent).toContain('当日確認したい質問')
     expect(top().textContent).toContain('送信先')
     expect(top().textContent).not.toContain('送信者')
     if (kind === 'cancel') {
@@ -259,6 +263,7 @@ it.each(['send', 'changed', 'cancel', 'hidden', 'revoked', 'pending', 'double', 
       await vi.waitFor(() => expect(top().textContent).toContain('翌日です'))
       expect(ask).toHaveBeenCalledOnce()
       const request = ask.mock.calls[0]![0]
+      if (kind === 'brief') expect(request.question).toContain('合意済みのこと')
       expect(request.inbox?.excerpts).toStrictEqual([
         { text: message.text, self: false, truncated: true, edited: false },
       ])
