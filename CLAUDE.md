@@ -323,3 +323,4 @@ module.
 - §304 ChatList in src/ui/chesly-reader.tsx reuses session search normalization and reviewed dictation. See test/chesly-reader.test.ts.
 - §305 Manual chat pagination in src/chesly.ts and src/ui/chesly-reader.tsx. See test/chesly-reader.test.ts.
 - §306 src/chesly-reply.ts prepares one-use DM reply reviews. Transport only. Tests in test/chesly-scope.test.ts.
+- §307 src/ui/chesly-reply.tsx handles explicit DM confirmation with EditorVoice. See test/chesly-reader.test.ts.

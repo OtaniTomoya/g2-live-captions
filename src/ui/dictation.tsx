@@ -13,7 +13,7 @@ export function EditorVoice({
   useText,
   listening,
 }: {
-  field?: 'question' | 'task' | 'inbox' | 'chat-filter'
+  field?: 'question' | 'task' | 'inbox' | 'chat-filter' | 'reply'
   playing?: boolean
   disabled: boolean
   useText: (text: string) => void
@@ -54,7 +54,7 @@ export function VoiceInput({
   mic?: 'glasses' | 'phone'
   listening?: (busy: boolean) => void
   id?: string | undefined
-  field: 'question' | 'guidance' | 'task' | 'inbox' | 'chat-filter'
+  field: 'question' | 'guidance' | 'task' | 'inbox' | 'chat-filter' | 'reply'
   disabled?: boolean
   useText: (text: string) => void
 }) {
@@ -113,7 +113,7 @@ export function VoiceInput({
       reset()
     }
   }, [id, env, settings, disabled])
-  const hold = field === 'task' || field === 'inbox' || field === 'chat-filter'
+  const hold = field === 'reply' || field === 'task' || field === 'inbox' || field === 'chat-filter'
   const discard = () => {
     set('')
     if (hold) listening?.(false)
@@ -211,11 +211,13 @@ export function VoiceInput({
               ? '話し直す'
               : field === 'task'
                 ? 'やることを音声入力'
-                : field === 'chat-filter'
-                  ? '検索語を音声入力'
-                  : field === 'question' || field === 'inbox'
-                    ? '質問を音声入力'
-                    : '指示を音声入力'}
+                : field === 'reply'
+                  ? '返信を音声入力'
+                  : field === 'chat-filter'
+                    ? '検索語を音声入力'
+                    : field === 'question' || field === 'inbox'
+                      ? '質問を音声入力'
+                      : '指示を音声入力'}
           </ion-button>
         </>
       )}

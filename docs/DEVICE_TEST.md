@@ -1531,3 +1531,6 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 ### §306 Direct reply transport
 - No UI yet. When wired, use only a dedicated test account and consenting recipient. Check the original, sender, inbox, full text, one POST per approval, offline failure and uncertain delivery without retry.
+
+### §307 Phone reply approval
+- Use a consenting test peer only. Check read-only, group, email, self and truncated rows have no reply action. Dictate, discard, edit, verify exact text and recipient, expire or interrupt before approval. Verify one accepted request on double tap, explicit unknown result after response loss and no retry on resume.

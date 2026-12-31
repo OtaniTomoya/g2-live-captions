@@ -35,16 +35,31 @@ import { readPrimary } from '../src/calendar'
 import { chatPage } from '../src/chesly-messages'
 import { matches } from '../src/ui/chesly-match'
 
-async function open(live = false, agenda?: Agenda, chats = [chat], cursor: string | null = null) {
-  const mock = vi.fn(async (url: string) => {
+async function open(live = false, agenda?: Agenda, chats = [chat], cursor: string | null = null, full = false) {
+  const accountOwner = { ...owner, scope: full ? ('full' as const) : owner.scope }
+  const network = chats[0]!.network
+  const mock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST')
+      return Response.json(
+        {
+          ...message,
+          id: 'msg_2',
+          reply_to: message.id,
+          text: '了解',
+          sender: { is_me: true },
+          truncated: false,
+          delivery: { status: 'queued' },
+        },
+        { status: 201 },
+      )
     const path = new URL(url).pathname
     if (path === '/v1/me')
-      return Response.json({ user: { id: owner.user }, key: { id: owner.key, scope: owner.scope } })
+      return Response.json({ user: { id: owner.user }, key: { id: owner.key, scope: accountOwner.scope } })
     if (path === '/v1/accounts')
       return Response.json({
         accounts: [
           ...(live ? [{ id: 'acct_x', network: 'email', status: 'connected', display_name: '選択外' }] : []),
-          { id: 'acct_a', network: 'email', status: 'connected', display_name: 'メール' },
+          { id: 'acct_a', network, status: 'connected', display_name: 'メール' },
         ],
       })
     if (path === '/v1/chats') {
@@ -60,12 +75,13 @@ async function open(live = false, agenda?: Agenda, chats = [chat], cursor: strin
         })
       return Response.json({ chats, next_cursor: cursor })
     }
-    if (path === '/v1/chats/chat_1') return Response.json(chat)
-    if (path === '/v1/chats/chat_1/messages') return Response.json({ messages: [message], next_cursor: null })
+    if (path === '/v1/chats/chat_1') return Response.json({ ...chat, network })
+    if (path === '/v1/chats/chat_1/messages')
+      return Response.json({ messages: [full ? { ...message, truncated: false } : message], next_cursor: null })
     throw Error()
   })
   vi.stubGlobal('fetch', mock)
-  const h = await harness(configured({ chesly: { apiKey, owner, revision } }), '9.9.9', agenda)
+  const h = await harness(configured({ chesly: { apiKey, owner: accountOwner, revision } }), '9.9.9', agenda)
   if (live) {
     const store = h.store.forScreens(() => true)
     const { settings, modes } = store.get()
@@ -74,7 +90,7 @@ async function open(live = false, agenda?: Agenda, chats = [chat], cursor: strin
     await store.setInboxes(
       settings,
       mode,
-      { name: mode.name, mode: mode.id, consent, revision, accounts: [{ id: 'acct_a', network: 'email' }] },
+      { name: mode.name, mode: mode.id, consent, revision, accounts: [{ id: 'acct_a', network }] },
       () => true,
     )
     await h.controller.startSession({ modeId: mode.id, mic: 'phone' })
@@ -723,3 +739,107 @@ it('blocks a cursor that URL encoding would change', async () => {
   await vi.waitFor(() => expect(top().textContent).toContain('安全に表示できない'))
   expect(mock).toHaveBeenCalledTimes(7)
 })
+
+const replyButton = (name: string) => byText(name, 'ion-button')
+const yes = 'はい、この相手に返信を送信'
+const previewReply = '宛先と返信を確認'
+it.each(['typed', 'voice', 'live', 'edit', 'unknown', 'exit', 'changed'])(
+  'requires explicit DM approval %s',
+  async (kind) => {
+    const { h, mock } = await open(kind === 'live', undefined, [{ ...chat, network: 'line' }], null, true)
+    await click($('ion-item[button]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('返信を書く'))
+    await click(replyButton('返信を書く'))
+    const posts = () => mock.mock.calls.filter(([, init]) => init?.method === 'POST')
+    await input($('ion-textarea[label="返信の下書き"]'), '了解')
+    if (kind === 'voice' || kind === 'live') {
+      let finish!: () => void
+      const result = new Promise<{ text: string }>((resolve) => {
+        finish = () => resolve({ text: '音声の下書き' })
+      })
+      const voice = vi.fn(() => ({ finish, result, cancel: vi.fn() }))
+      h.env.controller.dictatePhone = voice
+      h.env.controller.dictate = voice
+      await click(replyButton('返信を音声入力'))
+      await click(replyButton('話し終えた'))
+      await vi.waitFor(() => expect(top().textContent).toContain('音声の下書き'))
+      await click(replyButton(previewReply))
+      expect(top().textContent).not.toContain(yes)
+      await click($('[data-testid=use-voice]'))
+      await click(replyButton(previewReply))
+      expect(top().textContent).toContain('音声の下書き')
+      await click(replyButton('下書きに戻る'))
+      await input($('ion-textarea[label="返信の下書き"]'), '了解')
+    }
+    await click(replyButton(previewReply))
+    for (const label of ['acct_a', 'chat_1', '送信者', message.text, '了解']) expect(top().textContent).toContain(label)
+    await click(replyButton(yes))
+    expect(mock).toHaveBeenCalledTimes(9)
+    await ion($('ion-checkbox'), 'ionChange', { checked: true })
+    if (kind === 'edit') {
+      await click(replyButton('下書きに戻る'))
+      await click(replyButton(previewReply))
+      await click(replyButton(yes))
+      expect(mock).toHaveBeenCalledTimes(9)
+      await click(replyButton('下書きに戻る'))
+      await click(replyButton('返信を破棄'))
+      expect(top().textContent).toContain('返信を書く')
+      return
+    }
+    const button = replyButton(yes)
+    if (kind === 'exit') {
+      window.dispatchEvent(new Event('pagehide'))
+      await settle()
+      await click(button)
+      expect(posts()).toHaveLength(0)
+      expect(top().textContent).not.toContain('了解')
+      return
+    }
+    const original = mock.getMockImplementation()!
+    mock.mockImplementation(async (url, init) => {
+      if (kind === 'unknown' && init?.method === 'POST') throw Error('offline')
+      if (kind === 'changed' && url.includes('messages?')) return Response.json({ messages: [], next_cursor: null })
+      return original(url, init)
+    })
+    button.click()
+    button.click()
+    await vi.waitFor(() =>
+      expect(top().textContent).toContain(
+        kind === 'unknown' ? '送信結果が不明' : kind === 'changed' ? '送信していません' : '返信を受け付けました',
+      ),
+    )
+    expect(posts()).toHaveLength(kind === 'changed' ? 0 : 1)
+    expect(top().textContent).not.toContain(yes)
+  },
+)
+it.each(['chat', 'sender', 'empty', 'group', 'self', 'email', 'partial', 'read'])(
+  'hides reply entry before dictation for %s',
+  async (kind) => {
+    const target = {
+      ...chat,
+      network: kind === 'email' ? 'email' : 'line',
+      name: kind === 'chat' ? '\u3164' : chat.name,
+      type: kind === 'group' ? 'group' : 'dm',
+    }
+    const { mock } = await open(false, undefined, [target], null, kind !== 'read')
+    const get = mock.getMockImplementation()!
+    mock.mockImplementation(async (url, init) => {
+      if (url.endsWith('/chat_1')) return Response.json(target)
+      if (url.includes('/messages?'))
+        return Response.json({
+          messages: [
+            {
+              ...message,
+              truncated: kind === 'partial',
+              sender: { is_me: kind === 'self', name: kind === 'sender' ? '\u3164' : kind === 'empty' ? '' : '相手' },
+            },
+          ],
+          next_cursor: null,
+        })
+      return get(url, init)
+    })
+    await click($('ion-item[button]'))
+    await vi.waitFor(() => expect(top().textContent).toContain(message.text))
+    expect(top().textContent).not.toContain('返信を書く')
+  },
+)

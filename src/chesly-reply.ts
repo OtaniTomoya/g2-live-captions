@@ -27,6 +27,21 @@ function visible(value: string | null) {
   return !!value?.replace(/[\p{Default_Ignorable_Code_Point}\u2800]/gu, '').trim()
 }
 
+export function replyTarget(source: Source, chat: Chat, original: InboxMessage) {
+  return (
+    source.settings.chesly?.owner.scope === 'full' &&
+    chat.type === 'dm' &&
+    visible(chat.name) &&
+    intactLabel(chat) &&
+    chat.network.toLowerCase() !== 'email' &&
+    chat.network === source.inbox.network &&
+    chat.account_id === source.inbox.id &&
+    !original.sender.is_me &&
+    !original.truncated &&
+    visible(original.sender.name)
+  )
+}
+
 export function prepareReply(source: Source, chat: Chat, original: InboxMessage, text: string) {
   const { settings, signal } = source
   const linked = settings.chesly
@@ -36,15 +51,7 @@ export function prepareReply(source: Source, chat: Chat, original: InboxMessage,
     settings.privateMode ||
     signal.aborted ||
     !source.current() ||
-    chat.type !== 'dm' ||
-    !visible(chat.name) ||
-    !intactLabel(chat) ||
-    chat.network.toLowerCase() === 'email' ||
-    chat.network !== source.inbox.network ||
-    chat.account_id !== source.inbox.id ||
-    original.sender.is_me ||
-    original.truncated ||
-    !visible(original.sender.name) ||
+    !replyTarget(source, chat, original) ||
     !text.trim() ||
     text !== text.trim() ||
     text.length > 1000 ||
