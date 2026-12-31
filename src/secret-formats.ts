@@ -3,7 +3,7 @@ import { jwtPattern } from './home-token'
 const explicitFormats: readonly RegExp[] = [
   jwtPattern,
   /ck_live_[A-Za-z0-9_-]{12,}/gi,
-  /g2(?:obs|dav|cal|qa|sc|sl|br|pw|pr|ac|ar|bc|bk)_[A-Za-z0-9_-]{43}|g2qg_[a-f0-9]{32}/gi,
+  /g2(?:dg|obs|dav|cal|qa|sc|sl|br|pw|pr|ac|ar|bc|bk)_[A-Za-z0-9_-]{43}|g2qg_[a-f0-9]{32}/gi,
   /ZzI6ZzJ(?:kYXZf|jYWxf)[A-Za-z0-9+/]{58}={0,2}/g,
   /github_pat_[A-Za-z0-9_]{32,}/gi,
   /hsk_[A-Za-z0-9._~+/-]{12,}={0,2}/gi,

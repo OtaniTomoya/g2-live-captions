@@ -31,6 +31,7 @@ export default defineConfig({
             'test/worker/drive-*.test.ts',
             'test/worker/onedrive-*.test.ts',
             'test/worker/reminder-*.test.ts',
+            'test/worker/digest-*.test.ts',
             'test/worker/audience-*.test.ts',
             'test/worker/backup-*.test.ts',
             'test/worker/archive-*.test.ts',
@@ -40,6 +41,25 @@ export default defineConfig({
             'test/worker/browser-*.test.ts',
           ],
         },
+      },
+      {
+        plugins: [
+          cloudflareTest({
+            wrangler: { configPath: './worker/digest/wrangler.jsonc' },
+            remoteBindings: false,
+            miniflare: {
+              bindings: {
+                MAIL_FROM: 'sender@example.invalid',
+                MAIL_TO: 'owner@example.invalid',
+                APP_ORIGIN: 'https://app.invalid',
+                SERVICE_ORIGIN: 'https://digest.invalid',
+                ZONE: 'Asia/Tokyo',
+                MAIL_KEY: 'g2dg_' + 'a'.repeat(43),
+              },
+            },
+          }),
+        ],
+        test: { name: 'digest-worker', include: ['test/worker/digest-*.test.ts'] },
       },
       {
         plugins: [
