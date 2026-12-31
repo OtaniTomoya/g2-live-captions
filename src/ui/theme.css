@@ -502,3 +502,7 @@ ion-label.export-identity p {
     animation: live-pulse 1.8s ease-in-out infinite;
   }
 }
+ion-checkbox.reply-approval::part(label) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

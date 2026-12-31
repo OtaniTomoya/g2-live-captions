@@ -183,15 +183,31 @@ export function listCheslyChats(source: ReadSource, cursor?: string) {
     return { data: chatPage(r.data, inbox, unsafe) }
   })
 }
-export function listCheslyMessages(source: ReadSource, selected: Chat) {
+export function listCheslyMessages(source: ReadSource, selected: Chat, purpose: 'read' | 'reply' = 'read') {
   return readInbox<Awaited<ReturnType<typeof messagePage>>>(source, async ({ get, unsafe }, inbox) => {
     const target = checkedChat(selected, inbox, unsafe)
     const path = '/v1/chats/' + target.id
     const check = await get(path)
     if (check.error) return { error: check.error }
     if (!sameChat(check.data, inbox, target)) return { error: 'changed' }
+    const groupReply = purpose === 'reply' && target.type === 'group'
+    if (
+      groupReply &&
+      (!target.member_count || checkedChat(check.data, inbox, unsafe).member_count !== target.member_count)
+    )
+      return { error: 'changed' }
     const r = await get(path + '/messages?limit=25', 524288)
     if (r.error) return { error: r.error }
-    return { data: await messagePage(r.data, target, unsafe) }
+    const data = await messagePage(r.data, target, unsafe)
+    if (groupReply) {
+      const last = await get(path)
+      if (last.error) return { error: last.error }
+      if (
+        !sameChat(last.data, inbox, target) ||
+        checkedChat(last.data, inbox, unsafe).member_count !== target.member_count
+      )
+        return { error: 'changed' }
+    }
+    return { data }
   })
 }

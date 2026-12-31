@@ -296,3 +296,18 @@ it.each(['chat', 'sender'])('rejects an invisible %s name', async (kind) => {
   else row.sender.name = '\u3164'
   expect(prepareReply(full, direct, row, '了解')).toBeNull()
 })
+it.each([undefined, 3])('requires explicit approval for the exact group size %s', async (count) => {
+  const { full, direct, row, mock } = await replyFixture()
+  const review = prepareReply(full, { ...direct, type: 'group', member_count: 4 }, row, '了解')!
+  expect(await review.confirm(count)).toBe('blocked')
+  expect(await review.confirm(4)).toBe('blocked')
+  expect(mock).not.toHaveBeenCalled()
+})
+it.each([null, '件名'])('keeps email metadata copy-only even on a non-email group: %s', async (subject) => {
+  const { full, direct, mock } = await replyFixture()
+  const group = { ...direct, type: 'group' as const, member_count: 4 }
+  const row = (await messagePage({ messages: [{ ...message, email: { subject } }], next_cursor: null }, group, unsafe))
+    .rows[0]!
+  expect(prepareReply(full, group, row, '了解')).toBeNull()
+  expect(mock).not.toHaveBeenCalled()
+})

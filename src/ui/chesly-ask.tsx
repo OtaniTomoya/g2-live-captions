@@ -212,7 +212,7 @@ export function ThreadAsk({ rows, chat, source }: Props) {
                 chooseReply(m)
               }}
             >
-              返信を書く
+              {chat.type === 'group' ? '全員に返信' : '返信を書く'}
             </ion-button>
           )}
           {editing && (

@@ -28,6 +28,8 @@ export function ReplyEditor({
   const [held, hold] = useState(false)
   const voice = useRef(false)
   const [review, setReview] = useState<Review>()
+  const group = chat.type === 'group'
+  const [everyone, acknowledge] = useState(false)
   const [approved, approve] = useState(false)
   const [busy, wait] = useState(false)
   const [status, say] = useState('')
@@ -38,6 +40,7 @@ export function ReplyEditor({
     active.current = null
     setReview(undefined)
     approve(false)
+    acknowledge(false)
   }
   useLayoutEffect(() => {
     if (!review || busy) return
@@ -65,22 +68,40 @@ export function ReplyEditor({
     setReview(next)
   }
   async function send() {
-    if (!review || active.current !== review || !approved || running.current || !source.current()) return
+    if (
+      !review ||
+      active.current !== review ||
+      !approved ||
+      (group && !everyone) ||
+      running.current ||
+      !source.current()
+    )
+      return
     running.current = true
     wait(true)
-    const outcome = await review.confirm()
+    const outcome = await review.confirm(everyone ? review.target.member_count : undefined)
     if (life.signal.aborted) return
     back()
     write('')
-    say(results[outcome])
+    say(
+      group && outcome === 'blocked'
+        ? '送信していません。人数・宛先・本文・権限・確認期限を確認して受信箱を開き直してください。'
+        : results[outcome],
+    )
     wait(false)
   }
   if (status) return <WarnCard>{status}</WarnCard>
   return (
     <>
       <Hint>
-        個人チャットへの返信 ・ {chat.network} ・ 受信箱 {chat.account_id}
+        {group ? 'グループ全員への返信' : '個人チャットへの返信'} ・ {chat.network} ・ 受信箱 {chat.account_id}
       </Hint>
+      {group && (
+        <WarnCard>
+          グループ全員宛てです（表示人数 {chat.member_count}
+          人）。参加者名簿は確認できません。同じ人数での入れ替わりや最終確認後の変更は検出できません。
+        </WarnCard>
+      )}
       <ion-item>
         <ion-label class="ion-text-wrap">
           <h2>
@@ -105,12 +126,29 @@ export function ReplyEditor({
             60秒以内に確認してください。送信後は取り消せません。中断した場合は再送前に必ず Chesly で確認してください。
           </Hint>
           <ion-item>
-            <ion-checkbox checked={approved} disabled={busy} onionChange={(e: Event) => approve(evChecked(e))}>
+            <ion-checkbox
+              class="reply-approval"
+              checked={approved}
+              disabled={busy}
+              onionChange={(e: Event) => approve(evChecked(e))}
+            >
               宛先と返信全文を確認しました
             </ion-checkbox>
           </ion-item>
-          <ion-button expand="block" disabled={busy || !approved} onClick={() => void send()}>
-            {busy ? '確認・送信中' : 'はい、この相手に返信を送信'}
+          {group && (
+            <ion-item>
+              <ion-checkbox
+                class="reply-approval"
+                checked={everyone}
+                disabled={busy}
+                onionChange={(e: Event) => acknowledge(evChecked(e))}
+              >
+                このグループ全員への送信に同意します
+              </ion-checkbox>
+            </ion-item>
+          )}
+          <ion-button expand="block" disabled={busy || !approved || (group && !everyone)} onClick={() => void send()}>
+            {busy ? '確認・送信中' : group ? 'はい、グループ全員に送信' : 'はい、この相手に返信を送信'}
           </ion-button>
           {!busy && (
             <ion-button expand="block" fill="clear" onClick={back}>
