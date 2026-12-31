@@ -101,3 +101,17 @@ it('blocks writes on wipe and invalidates old screens', async () => {
   expect(await readDaily(db)).toMatchObject({ grant: null, last: null })
   await expect(setDaily(db, run.generation, grant, active)).rejects.toThrow()
 })
+it('captures the approved accounts before waiting on storage', async () => {
+  const copy = structuredClone(grant)
+  const pending = setDaily(db, undefined, copy, active)
+  copy.accounts[0]!.id = 'acct_other'
+  await pending
+  expect((await readDaily(db))?.grant).toEqual(grant)
+})
+it('never exposes a reservation before its outer transaction commits', async () => {
+  const { generation } = await setDaily(db, undefined, grant, active)
+  await expect(db.transaction('rw', db.tables, () => reserveDaily(db, generation, active))).rejects.toThrow(
+    'daily unavailable',
+  )
+  expect((await readDaily(db))?.last).toBeNull()
+})

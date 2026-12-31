@@ -1,3 +1,4 @@
+import Dexie from 'dexie'
 import { z } from 'zod'
 import { queryInbox } from './chesly-inboxes'
 import { type AppDB, localDay } from './db'
@@ -43,7 +44,8 @@ function check(ok: boolean) {
 export async function readDaily(db: AppDB) {
   return ledger.optional().parse(await db.cheslyDaily.get('current'))
 }
-export function setDaily(db: AppDB, expected: string | undefined, grant: DailyLedger['grant'], active: Active) {
+export async function setDaily(db: AppDB, expected: string | undefined, input: DailyLedger['grant'], active: Active) {
+  const grant = consent.nullable().parse(input)
   return db.transaction('rw', db.cheslyDaily, db.deletion, async () => {
     const old = await readDaily(db)
     check(old?.generation === expected && !(await db.deletion.get('all')) && active())
@@ -53,7 +55,8 @@ export function setDaily(db: AppDB, expected: string | undefined, grant: DailyLe
     return next
   })
 }
-export function reserveDaily(db: AppDB, generation: string, active: Active) {
+export async function reserveDaily(db: AppDB, generation: string, active: Active) {
+  check(!Dexie.currentTransaction)
   return db.transaction('rw', db.cheslyDaily, db.deletion, async () => {
     const row = await readDaily(db)
     if (!row?.grant || row.generation !== generation || (await db.deletion.get('all')) || !active())
@@ -91,7 +94,8 @@ function valid(row: DailyLedger | undefined, run: Run) {
     localDay(at) === row.last.day
   )
 }
-export function currentDaily(db: AppDB, run: Run) {
+export function currentDaily(db: AppDB, reservation: Run) {
+  const run = { ...reservation }
   return db.transaction(
     'r',
     db.cheslyDaily,
@@ -110,11 +114,12 @@ const batch = z
   .max(5)
 export function finishDaily(
   db: AppDB,
-  run: Run,
+  reservation: Run,
   outcome: 'skipped' | 'partial' | 'completed',
   input: z.input<typeof batch>,
   active: Active,
 ) {
+  const run = { ...reservation }
   const items = batch.parse(input)
   check(outcome !== 'skipped' || !items.length)
   return db.transaction(
