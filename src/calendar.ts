@@ -36,6 +36,7 @@ export interface CalendarEvent {
 }
 // Attendee names are not part of the serializable agenda, even when an item is cloned.
 const names = new WeakMap<CalendarEvent, string[]>()
+const alteredNames = new WeakMap<CalendarEvent, Set<string>>()
 const blockedNotes = new WeakSet<CalendarEvent>()
 type Sensitive = (text: string) => boolean
 function field(raw: string | undefined, max: number, sensitive: Sensitive) {
@@ -68,7 +69,16 @@ function project(item: z.infer<typeof event>, sensitive: Sensitive): CalendarEve
     location: field(item.location, 500, sensitive),
     attendeeCount: item.attendees.length,
   }
-  const people = item.attendees.map((a) => field(a.displayName, 200, sensitive)).filter(Boolean)
+  const altered = new Set<string>()
+  const people = item.attendees
+    .map(({ displayName }) => {
+      const name = field(displayName, 200, sensitive)
+      if (name && displayName && (/[\p{Cc}\p{Cf}]/u.test(displayName) || displayName.trim() !== name))
+        altered.add(name.normalize('NFC'))
+      return name
+    })
+    .filter(Boolean)
+  if (altered.size) alteredNames.set(entry, altered)
   names.set(entry, people)
   const note = noteText(entry)
   if (sensitive(note) || sensitive(prepareCueText(note))) blockedNotes.add(entry)
@@ -90,9 +100,23 @@ export function protectEvents(events: readonly CalendarEvent[], sensitive: Sensi
       entry,
       (names.get(e) ?? []).filter((name) => !sensitive(name)),
     )
+    const altered = alteredNames.get(e)
+    if (altered) alteredNames.set(entry, altered)
     if (blockedNotes.has(e)) blockedNotes.add(entry)
     return entry
   })
+}
+// §295 Never return attendee data to the reader.
+export function uniqueAttendee(event: CalendarEvent, label: string) {
+  const key = label.trim().normalize('NFC')
+  if (
+    alteredNames.get(event)?.has(key) ||
+    blockedNotes.has(event) ||
+    /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(label) ||
+    (key.match(/\p{L}/gu)?.length ?? 0) < 2
+  )
+    return false
+  return names.get(event)?.filter((name) => name.normalize('NFC') === key).length === 1
 }
 export function meetingContext(events: readonly CalendarEvent[], now: number) {
   const selected = events.find((e) => e.end > now && e.start <= now + 600000)

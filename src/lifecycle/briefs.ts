@@ -84,7 +84,9 @@ export class Briefs {
         kind: 'meeting',
         key,
         title: '会議まで' + Math.ceil((event.start - now) / 60000) + '分',
-        line: (localDay(event.start) === today ? '' : '明日 ') + time + '　' + agenda.title(event),
+        line: agenda.hasSuggestion(event)
+          ? time + '　スマホで会議前の要約候補を確認'
+          : (localDay(event.start) === today ? '' : '明日 ') + time + '　' + agenda.title(event),
       }
     } else if (id && this.ready && !this.dismissed.has('draft:' + id)) {
       current = { kind: 'draft', key: id, title: '会話後', line: 'スマホの会話詳細で下書き作成' }

@@ -1492,3 +1492,7 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 ### §294 Manual meeting preparation
 
 - Open a synthetic thread. Choose 会議前に本文を要約, check editable question, empty selection and no request. Edit, preview and cancel, then approve once. Verify only selected excerpts and question, no agenda, history or automatic reply. Background and verify dismissal.
+
+### §295 Local meeting matches
+- With synthetic primary events and a matching personal thread, check off by default, opt in 11 minutes before start, check a generic idle card at ten minutes without a name. Check no new traffic until explicit thread confirmation and no AI until excerpt approval. No agenda in requests or storage for matching.
+- Check duplicate names, tied starts, expiry, background, reader exit, settings changes and revocation remove the offer. Reopen and verify off.

@@ -6,6 +6,7 @@ import type { Chat, chatPage, messagePage } from '../chesly-messages'
 import type { Settings } from '../config'
 import { ThreadAsk } from './chesly-ask'
 import { currentInbox } from './chesly-grant'
+import { MeetingMatches } from './chesly-match'
 import { Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
 import { useExport } from './use-export'
@@ -46,7 +47,8 @@ export function CheslyReader({ settings }: { settings: Settings }) {
   )
 }
 function Reader({ settings, close }: { settings: Settings; close: () => void }) {
-  const { store, controller } = useEnv()
+  const { store, controller, agenda } = useEnv()
+  const [matching, match] = useState(false)
   const [live] = useState(() => {
     const row = controller.getState().live
     if (!row) return null
@@ -90,6 +92,7 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
     if (!current() || !linked) return lock()
     if (running.current) return
     running.current = true
+    match(false)
     wait(true)
     show(undefined)
     say('')
@@ -173,17 +176,38 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
                 </>
               ) : (
                 <>
-                  <Hint>チャットを選択（最大50件）</Hint>
-                  {view.page.rows.map((c) => (
-                    <ion-item key={c.id} button onClick={() => void load(view.account, c)}>
-                      <ion-label class="ion-text-wrap">
-                        {c.name ?? '名称なし'}
-                        <p>
-                          {c.type === 'dm' ? '個人' : 'グループ'} ・ {c.id}
-                        </p>
-                      </ion-label>
-                    </ion-item>
-                  ))}
+                  {!live && agenda?.generation && (
+                    <>
+                      <Hint>
+                        この一覧を開いている間だけ、予定の参加者と端末内で表示名を照合できます。予定情報は保存・送信しません。グラスの会議カードにも候補の有無を反映します。
+                      </Hint>
+                      <ion-button expand="block" fill="outline" onClick={() => match(!matching)}>
+                        {matching ? '照合をやめる' : '会議前の照合を有効にする'}
+                      </ion-button>
+                    </>
+                  )}
+                  {matching && agenda ? (
+                    <MeetingMatches
+                      agenda={agenda}
+                      rows={view.page.rows}
+                      active={current}
+                      open={(c) => void load(view.account, c)}
+                    />
+                  ) : (
+                    <>
+                      <Hint>チャットを選択（最大50件）</Hint>
+                      {view.page.rows.map((c) => (
+                        <ion-item key={c.id} button onClick={() => void load(view.account, c)}>
+                          <ion-label class="ion-text-wrap">
+                            {c.name ?? '名称なし'}
+                            <p>
+                              {c.type === 'dm' ? '個人' : 'グループ'} ・ {c.id}
+                            </p>
+                          </ion-label>
+                        </ion-item>
+                      ))}
+                    </>
+                  )}
                 </>
               )}
               {!view.page.rows.length && <Hint>表示できる項目がありません。</Hint>}
