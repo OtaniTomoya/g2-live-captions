@@ -311,3 +311,4 @@ module.
 - §292 src/ui/chesly-settings.tsx and chesly-schedule.ts connect daily permission to the foreground runner. src/ui/store.ts invalidates consent on provider changes. See test/chesly-schedule.test.ts.
 - §293 src/task-due.ts shares the §101 reminder renderer via src/reminders.ts. Dexie v41 indexes task deadlines. See test/task-due.test.ts.
 - §294 src/ui/chesly-ask.tsx manual meeting preparation reuses §286. See test/chesly-reader.test.ts.
+- §295 src/ui/chesly-match.tsx compares visible direct chats locally via src/calendar.ts. src/agenda.ts signals the idle card in src/lifecycle/briefs.ts. See test/chesly-reader.test.ts.

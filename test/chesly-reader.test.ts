@@ -14,7 +14,7 @@ const chat = {
   type: 'dm',
   is_archived: false,
   is_message_request: false,
-  last_message_at: null,
+  last_message_at: '2020-01-01T00:00:00Z',
 }
 const message = {
   id: 'msg_1',
@@ -29,7 +29,12 @@ const message = {
 afterEach(() => {
   vi.unstubAllGlobals()
 })
-async function open(live = false) {
+
+import { Agenda } from '../src/agenda'
+import { readPrimary } from '../src/calendar'
+import { matches } from '../src/ui/chesly-match'
+
+async function open(live = false, agenda?: Agenda) {
   const mock = vi.fn(async (url: string) => {
     const path = new URL(url).pathname
     if (path === '/v1/me')
@@ -47,7 +52,7 @@ async function open(live = false) {
     throw Error()
   })
   vi.stubGlobal('fetch', mock)
-  const h = await harness(configured({ chesly: { apiKey, owner, revision } }))
+  const h = await harness(configured({ chesly: { apiKey, owner, revision } }), '9.9.9', agenda)
   if (live) {
     const store = h.store.forScreens(() => true)
     const { settings, modes } = store.get()
@@ -353,3 +358,57 @@ it.each(['save', 'double', 'duplicate', 'changed', 'partial', 'dismiss', 'edit',
     expect(JSON.stringify(rows)).not.toContain('お願いします')
   },
 )
+
+async function meeting(names: string[]) {
+  const now = Date.now()
+  const start = now + 600000
+  const item = {
+    start: { dateTime: new Date(start).toISOString() },
+    end: { dateTime: new Date(start + 60000).toISOString() },
+    attendees: names.map((displayName) => ({ displayName })),
+  }
+  vi.stubGlobal('fetch', async () => Response.json({ items: [item] }))
+  const events = await readPrimary('fixture', now, start + 60000, new AbortController().signal)
+  return { phase: 'ready' as const, events, now }
+}
+it('requires a unique complete name and one imminent start', async () => {
+  const row = { ...chat, type: 'dm' as const, name: 'カ\u3099イド' }
+  const snapshot = await meeting(['ガイド'])
+  const { now, events } = snapshot
+  expect(matches(snapshot, [row], now)?.candidates).toEqual([row])
+  expect(matches({ ...snapshot, now: now - 1 }, [row], now - 1)).toBeUndefined()
+  expect(matches(snapshot, [row], now + 600000)).toBeUndefined()
+  expect(matches({ ...snapshot, events: [...events, { ...events[0]! }] }, [row], now)).toBeUndefined()
+  expect(matches(snapshot, [row, { ...row, id: 'chat_b', name: 'ガイド' }], now)?.candidates).toEqual([])
+  for (const names of [['ガイド', 'ガイド'], ['ガイド\n'], ['ガイドさん'], ['ガイド@invalid'], ['ガイド\u200B']]) {
+    const s = await meeting(names)
+    expect(matches(s, [row], s.now)?.candidates).toEqual([])
+  }
+  for (const change of [
+    { type: 'group' as const },
+    { last_message_at: null },
+    { last_message_at: '2099-01-01T00:00:00Z' },
+  ])
+    expect(matches(snapshot, [{ ...row, ...change }], now)?.candidates).toEqual([])
+})
+it.each(['confirm', 'expired', 'close'])('keeps meeting matches local until confirmation %s', async (kind) => {
+  const snapshot = await meeting(['連絡'])
+  const agenda = new Agenda()
+  vi.spyOn(agenda, 'generation', 'get').mockReturnValue(revision)
+  const read = vi.spyOn(agenda, 'snapshot').mockReturnValue(snapshot)
+  const { mock } = await open(false, agenda)
+  const event = snapshot.events[0]!
+  expect(agenda.hasSuggestion(event)).toBe(false)
+  await click(byText('会議前の照合を有効にする', 'ion-button'))
+  expect(agenda.hasSuggestion(event)).toBe(true)
+  expect(mock).toHaveBeenCalledTimes(5)
+  if (kind === 'close') await click(byText('照合をやめる', 'ion-button'))
+  else {
+    if (kind === 'expired') read.mockReturnValue({ ...snapshot, events: [] })
+    await click(byText('相手を確認して本文を取得', 'ion-button'))
+  }
+  expect(agenda.hasSuggestion(event)).toBe(false)
+  if (kind === 'confirm') await vi.waitFor(() => expect(top().textContent).toContain(message.text))
+  expect(mock).toHaveBeenCalledTimes(kind === 'confirm' ? 9 : 5)
+  vi.restoreAllMocks()
+})

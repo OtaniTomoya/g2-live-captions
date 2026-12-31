@@ -44,6 +44,19 @@ export class Agenda {
     return () => this.listeners.delete(fn)
   }
   snapshot = () => (this.state.phase === 'ready' && !this.match(Date.now()) ? empty : this.state)
+  private suggestion?: ((event: CalendarEvent) => boolean) | undefined
+  suggest(check: (event: CalendarEvent) => boolean) {
+    this.suggestion = check
+    for (const fn of this.listeners) fn()
+    return () => {
+      if (this.suggestion !== check) return
+      this.suggestion = undefined
+      for (const fn of this.listeners) fn()
+    }
+  }
+  hasSuggestion(event: CalendarEvent) {
+    return this.suggestion?.(event) ?? false
+  }
   private publish(phase: Phase, events: readonly CalendarEvent[] = []) {
     const settings = this.env?.store.get().settings
     if (phase === 'ready' && settings && settings !== this.checkedSettings) {
