@@ -3,6 +3,7 @@ import { useState } from 'preact/hooks'
 import { type Agenda, phoneLead, upcoming } from '../agenda'
 import type { CalendarEvent } from '../calendar'
 import { localDay, nextMidnight } from '../db'
+import { cancelOffer, continuing } from './chesly-offer'
 
 function labels(now: number) {
   const date = new Intl.DateTimeFormat('ja-JP', { month: 'numeric', day: 'numeric', weekday: 'short' })
@@ -36,6 +37,7 @@ const messages = {
 export function MeetingBrief({ agenda }: { agenda: Agenda }) {
   const snapshot = useSyncExternalStore(agenda.subscribe, agenda.snapshot)
   const now = Date.now()
+  const tracking = useSyncExternalStore(agenda.subscribe, () => continuing(agenda))
   const event = upcoming(snapshot, now, phoneLead)
   if (!event) return null
   const overlaps = snapshot.events.filter(
@@ -44,6 +46,18 @@ export function MeetingBrief({ agenda }: { agenda: Agenda }) {
   return (
     <ion-list inset={true} data-testid="meeting-brief">
       <ion-list-header>まもなく始まる予定</ion-list-header>
+      {tracking && (
+        <ion-item>
+          <ion-label class="ion-text-wrap">
+            {agenda.hasSuggestion(event)
+              ? '会議前の要約候補があります。AIとチャットから受信箱を開き、同じ一覧で再度照合してください。'
+              : '受信箱の照合が有効です。開始10分前から候補があれば案内します。'}
+            <ion-button expand="block" fill="outline" onClick={() => cancelOffer(agenda)}>
+              受信箱の照合を解除
+            </ion-button>
+          </ion-label>
+        </ion-item>
+      )}
       <ion-item>
         <ion-label class="ion-text-wrap" style={{ overflowWrap: 'anywhere' }}>
           <p>{labels(now)(event)}</p>

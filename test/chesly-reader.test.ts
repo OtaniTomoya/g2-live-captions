@@ -425,3 +425,75 @@ it('checks raw labels and excludes only the affected participant', async () => {
   expect(matches(s, list('連絡'), s.now)?.candidates).toHaveLength(1)
   for (const name of ['\n連絡\t', '別人']) expect(matches(s, list(name), s.now)?.candidates).toEqual([])
 })
+
+import { continuing } from '../src/ui/chesly-offer'
+
+it.each(['hide', 'settings', 'delete', 'stop', 'race', 'session'])(
+  'continues local meeting offer until %s',
+  async (kind) => {
+    const snapshot = await meeting(['連絡'])
+    const agenda = new Agenda()
+    vi.spyOn(agenda, 'generation', 'get').mockReturnValue(revision)
+    vi.spyOn(agenda, 'snapshot').mockReturnValue(snapshot)
+    const { h, mock } = await open(false, agenda)
+    const event = snapshot.events[0]!
+    await click(byText('会議前の照合を有効にする', 'ion-button'))
+    const button = byText('次の予定まで照合を続けて一覧を閉じる', 'ion-button')
+    if (kind === 'race') {
+      let release!: (v: boolean) => void
+      vi.spyOn(h.env.store, 'verifyChesly').mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = resolve
+          }),
+      )
+      await click(button)
+      await click(byText('照合をやめる', 'ion-button'))
+      release(true)
+      await settle()
+    } else {
+      await click(button)
+      await vi.waitFor(() => expect(continuing(agenda)).toBe(true))
+      expect(agenda.hasSuggestion(event)).toBe(true)
+      expect(top().textContent).not.toContain('chat_1')
+      if (kind === 'hide') window.dispatchEvent(new Event('pagehide'))
+      if (kind === 'settings') await h.store.update((s) => ({ ...s, privateMode: true }))
+      if (kind === 'delete') await h.db.deletion.put({ scope: 'all', id: 'test' })
+      if (kind === 'session') await h.controller.startSession({ modeId: 'conversation', mic: 'phone' })
+      if (kind === 'stop') {
+        h.env.nav.selectTab('home')
+        await settle()
+        expect(top().textContent).toContain('会議前の要約候補があります')
+        await click(byText('受信箱の照合を解除', 'ion-button'))
+      }
+    }
+    await vi.waitFor(() => expect(continuing(agenda)).toBe(false))
+    expect(agenda.hasSuggestion(event)).toBe(false)
+    expect(mock).toHaveBeenCalledTimes(5)
+    vi.restoreAllMocks()
+  },
+)
+it('offers at ten minutes only for the original event', async () => {
+  const first = await meeting(['連絡'])
+  const snapshot = { ...first, now: first.now - 60000 }
+  let now = snapshot.now
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  const agenda = new Agenda()
+  vi.spyOn(agenda, 'generation', 'get').mockReturnValue(revision)
+  vi.spyOn(agenda, 'snapshot').mockReturnValue(snapshot)
+  const { h, mock } = await open(false, agenda)
+  const event = snapshot.events[0]!
+  await click(byText('会議前の照合を有効にする', 'ion-button'))
+  await click(byText('次の予定まで照合を続けて一覧を閉じる', 'ion-button'))
+  await vi.waitFor(() => expect(continuing(agenda)).toBe(true))
+  expect(agenda.hasSuggestion(event)).toBe(false)
+  now += 60000
+  expect(agenda.hasSuggestion(event)).toBe(true)
+  expect(agenda.hasSuggestion({ ...event })).toBe(false)
+  now = event.start
+  expect(agenda.hasSuggestion(event)).toBe(false)
+  await h.db.deletion.put({ scope: 'all', id: 'expire' })
+  await vi.waitFor(() => expect(continuing(agenda)).toBe(false))
+  expect(mock).toHaveBeenCalledTimes(5)
+  vi.restoreAllMocks()
+})

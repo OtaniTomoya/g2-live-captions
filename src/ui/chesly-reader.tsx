@@ -7,6 +7,7 @@ import type { Settings } from '../config'
 import { ThreadAsk } from './chesly-ask'
 import { currentInbox } from './chesly-grant'
 import { MeetingMatches } from './chesly-match'
+import { cancelOffer } from './chesly-offer'
 import { Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
 import { useExport } from './use-export'
@@ -68,6 +69,7 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
     controller.getState().live?.mode === live?.mode
   const verify = () => store.verifyChesly(settings, live)
   useLayoutEffect(() => {
+    if (agenda) cancelOffer(agenda)
     const check = () => {
       if (!current()) lock()
     }
@@ -191,6 +193,7 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
                       agenda={agenda}
                       rows={view.page.rows}
                       active={current}
+                      close={lock}
                       open={(c) => void load(view.account, c)}
                     />
                   ) : (

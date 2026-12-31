@@ -1496,3 +1496,7 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 ### §295 Local meeting matches
 - With synthetic primary events and a matching personal thread, check off by default, opt in 11 minutes before start, check a generic idle card at ten minutes without a name. Check no new traffic until explicit thread confirmation and no AI until excerpt approval. No agenda in requests or storage for matching.
 - Check duplicate names, tied starts, expiry, background, reader exit, settings changes and revocation remove the offer. Reopen and verify off.
+
+### §296 Foreground continuation
+- With a synthetic meeting starting in 12 minutes and one matching contact, separately enable continuation and leave the closed reader. Check Home and Today stop controls, generic phone/lens offer at ten minutes, no new Chesly requests and no identifying label. Reopen, reload and confirm before fetching any body.
+- Repeat with stop during approval, screen lock, session, translation, settings changes, data deletion, agenda refresh, day boundary and event start. Verify no revival after resume and no offer for the following meeting.
