@@ -1500,3 +1500,6 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 ### §296 Foreground continuation
 - With a synthetic meeting starting in 12 minutes and one matching contact, separately enable continuation and leave the closed reader. Check Home and Today stop controls, generic phone/lens offer at ten minutes, no new Chesly requests and no identifying label. Reopen, reload and confirm before fetching any body.
 - Repeat with stop during approval, screen lock, session, translation, settings changes, data deletion, agenda refresh, day boundary and event start. Verify no revival after resume and no offer for the following meeting.
+
+### §297 Owner digest service
+- No phone integration yet. Verify standard builds make no digest requests. Before eventual acceptance verify the dedicated sender and owner-only binding, no forwarding, zone, API isolation, logging disabled and persisted claim across upgrades. Never send live mail in automated tests.
