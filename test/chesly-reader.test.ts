@@ -812,3 +812,34 @@ it.each(['typed', 'voice', 'live', 'edit', 'unknown', 'exit', 'changed'])(
     expect(top().textContent).not.toContain(yes)
   },
 )
+it.each(['chat', 'sender', 'empty', 'group', 'self', 'email', 'partial', 'read'])(
+  'hides reply entry before dictation for %s',
+  async (kind) => {
+    const target = {
+      ...chat,
+      network: kind === 'email' ? 'email' : 'line',
+      name: kind === 'chat' ? '\u3164' : chat.name,
+      type: kind === 'group' ? 'group' : 'dm',
+    }
+    const { mock } = await open(false, undefined, [target], null, kind !== 'read')
+    const get = mock.getMockImplementation()!
+    mock.mockImplementation(async (url, init) => {
+      if (url.endsWith('/chat_1')) return Response.json(target)
+      if (url.includes('/messages?'))
+        return Response.json({
+          messages: [
+            {
+              ...message,
+              truncated: kind === 'partial',
+              sender: { is_me: kind === 'self', name: kind === 'sender' ? '\u3164' : kind === 'empty' ? '' : '相手' },
+            },
+          ],
+          next_cursor: null,
+        })
+      return get(url, init)
+    })
+    await click($('ion-item[button]'))
+    await vi.waitFor(() => expect(top().textContent).toContain(message.text))
+    expect(top().textContent).not.toContain('返信を書く')
+  },
+)

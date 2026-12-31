@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { listCheslyMessages } from '../chesly'
 import { type Excerpts, type InboxMessage, projectMessages, unchangedMessages, unsafeExcerpt } from '../chesly-ask'
 import type { Chat } from '../chesly-messages'
+import { replyTarget } from '../chesly-reply'
 import { type Suggestion, taskQuestion } from '../chesly-suggestions'
 import { llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
 import { ReplyEditor } from './chesly-reply'
@@ -186,23 +187,18 @@ export function ThreadAsk({ rows, chat, source }: Props) {
             <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>
             {m.truncated && <p>一部省略</p>}
           </ion-label>
-          {!editing &&
-            settings.chesly?.owner.scope === 'full' &&
-            chat.type === 'dm' &&
-            chat.network.toLowerCase() !== 'email' &&
-            !m.sender.is_me &&
-            !m.truncated && (
-              <ion-button
-                slot="end"
-                fill="outline"
-                onClick={() => {
-                  reset()
-                  chooseReply(m)
-                }}
-              >
-                返信を書く
-              </ion-button>
-            )}
+          {!editing && replyTarget(source, chat, m) && (
+            <ion-button
+              slot="end"
+              fill="outline"
+              onClick={() => {
+                reset()
+                chooseReply(m)
+              }}
+            >
+              返信を書く
+            </ion-button>
+          )}
           {editing && (
             <ion-checkbox
               slot="end"
