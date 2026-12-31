@@ -843,3 +843,132 @@ it.each(['chat', 'sender', 'empty', 'group', 'self', 'email', 'partial', 'read']
     expect(top().textContent).not.toContain('返信を書く')
   },
 )
+
+it.each(['email', 'group', 'denied', 'exit', 'voice', 'failure'])(
+  'keeps manual replies local and copies only approved text %s',
+  async (kind) => {
+    const target = kind === 'group' ? { ...chat, type: 'group', network: 'line' } : chat
+    const { h, mock } = await open(false, undefined, [target], null, kind === 'group')
+    const get = mock.getMockImplementation()!
+    mock.mockImplementation(async (url, init) => (url.endsWith('/chat_1') ? Response.json(target) : get(url, init)))
+    await click($('ion-item[button]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('下書きのみ'))
+    const writeText = vi.fn(async (_text: string) => {
+      if (kind === 'failure') throw Error('internal')
+    })
+    const prior = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      await click(replyButton('下書きのみ'))
+      expect(top().textContent).not.toContain(yes)
+      const field = $('ion-textarea[label="返信の下書き"]')
+      await input(field, apiKey)
+      await click(replyButton('コピー内容を確認'))
+      expect(top().textContent).not.toContain('下書きだけをコピー')
+      await input(field, '下書きです')
+      if (kind === 'voice') {
+        let finish!: () => void
+        const result = new Promise<{ text: string }>((resolve) => {
+          finish = () => resolve({ text: '声で入力' })
+        })
+        h.env.controller.dictatePhone = vi.fn(() => ({ finish, result, cancel: vi.fn() }))
+        await click(replyButton('返信を音声入力'))
+        await click(replyButton('話し終えた'))
+        await vi.waitFor(() => expect(top().textContent).toContain('声で入力'))
+        await click(replyButton('コピー内容を確認'))
+        expect(top().textContent).not.toContain('下書きだけをコピー')
+        await click($('[data-testid=use-voice]'))
+      }
+      await click(replyButton('コピー内容を確認'))
+      expect(writeText).not.toHaveBeenCalled()
+      const button = replyButton('下書きだけをコピー')
+      if (kind === 'denied') vi.spyOn(h.env.store, 'verifyChesly').mockResolvedValueOnce(false)
+      if (kind === 'exit') {
+        window.dispatchEvent(new Event('pagehide'))
+        await settle()
+      }
+      button.click()
+      button.click()
+      await settle()
+      if (kind === 'denied' || kind === 'exit') expect(writeText).not.toHaveBeenCalled()
+      else {
+        await vi.waitFor(() =>
+          expect(top().textContent).toContain(kind === 'failure' ? 'コピーできません' : 'まだ送信していません'),
+        )
+        expect(writeText).toHaveBeenCalledExactlyOnceWith(kind === 'voice' ? '声で入力' : '下書きです')
+      }
+      expect(mock).toHaveBeenCalledTimes(9)
+    } finally {
+      if (prior) Object.defineProperty(navigator, 'clipboard', prior)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  },
+)
+it('distinguishes peers named self and shows the date in a manual draft', async () => {
+  const { mock } = await open()
+  const get = mock.getMockImplementation()!
+  const sent_at = '2026-01-01T08:30:00Z'
+  mock.mockImplementation(async (url, init) =>
+    url.includes('messages?')
+      ? Response.json({
+          messages: [{ ...message, sent_at, sender: { is_me: false, name: '自分' } }],
+          next_cursor: null,
+        })
+      : get(url, init),
+  )
+  await click($('ion-item[button]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('下書きのみ'))
+  await click(replyButton('下書きのみ'))
+  expect(top().textContent).toContain('相手（自分）')
+  expect(top().textContent).toContain(new Date(sent_at).toLocaleString('ja-JP'))
+})
+
+it.each(['allowed', 'revoked', 'hidden', 'rejected'])(
+  'starts clipboard write during tap, gates draft data: %s',
+  async (kind) => {
+    const { h } = await open()
+    await click($('ion-item[button]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('下書きのみ'))
+    await click(replyButton('下書きのみ'))
+    await input($('ion-textarea[label="返信の下書き"]'), '確認済み')
+    await click(replyButton('コピー内容を確認'))
+    let release!: (ok: boolean) => void
+    const check = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    vi.spyOn(h.env.store, 'verifyChesly').mockReturnValueOnce(check)
+    class Item {
+      constructor(readonly data: Record<string, Promise<Blob>>) {}
+    }
+    vi.stubGlobal('ClipboardItem', Item)
+    let tapping = true
+    const received = vi.fn()
+    const write = vi.fn(async ([item]: Item[]) => {
+      if (!tapping || kind === 'rejected') throw Error('NotAllowedError')
+      const blob = await item!.data['text/plain']!
+      received(await blob.text())
+    })
+    const prior = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write } })
+    try {
+      const button = replyButton('下書きだけをコピー')
+      button.click()
+      button.click()
+      tapping = false
+      await settle()
+      expect(write).toHaveBeenCalledOnce()
+      expect(received).not.toHaveBeenCalled()
+      if (kind === 'hidden') window.dispatchEvent(new Event('pagehide'))
+      release(kind === 'allowed' || kind === 'hidden')
+      await settle()
+      if (kind === 'allowed') await vi.waitFor(() => expect(received).toHaveBeenCalledExactlyOnceWith('確認済み'))
+      else expect(received).not.toHaveBeenCalled()
+      if (kind === 'revoked') expect(top().textContent).toContain('許可を確認できません')
+      if (kind === 'rejected') expect(top().textContent).toContain('コピーできません')
+    } finally {
+      release(false)
+      if (prior) Object.defineProperty(navigator, 'clipboard', prior)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  },
+)

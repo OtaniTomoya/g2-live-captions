@@ -1534,3 +1534,7 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 ### §307 Phone reply approval
 - Use a consenting test peer only. Check read-only, group, email, self and truncated rows have no reply action. Dictate, discard, edit, verify exact text and recipient, expire or interrupt before approval. Verify one accepted request on double tap, explicit unknown result after response loss and no retry on resume.
+
+### §308 Local group and email drafts
+- Check read-only email and full-access group. Verify dictated text needs review, editing invalidates preview, clipboard receives only the draft, denial reports failure, background clears draft and no send occurs.
+- On iOS verify that a single tap copies the reviewed text across asynchronous permission checks. Deny access or hide the page during verification and confirm the draft never reaches the clipboard.

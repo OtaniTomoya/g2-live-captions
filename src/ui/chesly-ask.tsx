@@ -5,6 +5,7 @@ import type { Chat } from '../chesly-messages'
 import { replyTarget } from '../chesly-reply'
 import { type Suggestion, taskQuestion } from '../chesly-suggestions'
 import { llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
+import { ManualDraft } from './chesly-draft'
 import { ReplyEditor } from './chesly-reply'
 import { Suggestions } from './chesly-suggestions'
 import { evChecked, evValue, Hint, WarnCard } from './common'
@@ -28,6 +29,7 @@ export function ThreadAsk({ rows, chat, source }: Props) {
   const { settings } = source
   const [life] = useState(() => new AbortController())
   useLayoutEffect(() => () => life.abort(), [life])
+  const [manual, chooseManual] = useState<InboxMessage>()
   const [reply, chooseReply] = useState<InboxMessage>()
   const [editing, edit] = useState(false)
   const [taskMode, chooseTasks] = useState(false)
@@ -129,6 +131,8 @@ export function ThreadAsk({ rows, chat, source }: Props) {
       write('')
     }
   }
+  if (manual)
+    return <ManualDraft source={source} chat={chat} original={manual} cancel={() => chooseManual(undefined)} />
   if (reply) return <ReplyEditor source={source} chat={chat} original={reply} cancel={() => chooseReply(undefined)} />
   if (suggestions) return <Suggestions {...suggestions} current={current} settings={settings} close={reset} />
   if (review)
@@ -187,6 +191,18 @@ export function ThreadAsk({ rows, chat, source }: Props) {
             <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>
             {m.truncated && <p>一部省略</p>}
           </ion-label>
+          {!editing && !m.sender.is_me && (chat.type === 'group' || chat.network.toLowerCase() === 'email') && (
+            <ion-button
+              slot="end"
+              fill="outline"
+              onClick={() => {
+                reset()
+                chooseManual(m)
+              }}
+            >
+              下書きのみ
+            </ion-button>
+          )}
           {!editing && replyTarget(source, chat, m) && (
             <ion-button
               slot="end"
