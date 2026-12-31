@@ -1,5 +1,17 @@
 import { z } from 'zod'
 import { longToken, scriptContainsSecret } from './secret-formats'
+export const digestZone = z
+  .string()
+  .max(128)
+  .regex(/^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*$/)
+  .refine((zone) => {
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: zone })
+      return true
+    } catch {
+      return false
+    }
+  })
 export const digestKey = z.string().regex(/^g2dg_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)
 export const digestTitle = z
   .string()

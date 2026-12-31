@@ -4,7 +4,7 @@ import { queryInbox } from './chesly-inboxes'
 import { type AppDB, localDay } from './db'
 import { createSuggestedTask, taskFields } from './tasks'
 
-const consent = z.strictObject({
+export const dailyConsent = z.strictObject({
   revision: z.uuidv4(),
   target: z.string().regex(/^[a-f0-9]{64}$/),
   accounts: z
@@ -33,7 +33,7 @@ const receipt = z
 const ledger = z.strictObject({
   id: z.literal('current'),
   generation: z.uuidv4(),
-  grant: consent.nullable(),
+  grant: dailyConsent.nullable(),
   last: receipt.nullable(),
 })
 export type DailyLedger = z.infer<typeof ledger>
@@ -45,7 +45,7 @@ export async function readDaily(db: AppDB) {
   return ledger.optional().parse(await db.cheslyDaily.get('current'))
 }
 export async function setDaily(db: AppDB, expected: string | undefined, input: DailyLedger['grant'], active: Active) {
-  const grant = consent.nullable().parse(input)
+  const grant = dailyConsent.nullable().parse(input)
   return db.transaction('rw', db.cheslyDaily, db.deletion, async () => {
     const old = await readDaily(db)
     check(old?.generation === expected && !(await db.deletion.get('all')) && active())
