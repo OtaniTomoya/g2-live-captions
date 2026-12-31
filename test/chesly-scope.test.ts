@@ -172,3 +172,127 @@ it.each(['Basic plan', 'Token expired', 'Authorization: Basic abc', 'Authorizati
     else expect(result).toHaveProperty('error')
   },
 )
+
+import { prepareReply } from '../src/chesly-reply'
+
+async function replyFixture() {
+  const direct = { ...chat, network: 'line' }
+  const box = { ...inbox, network: direct.network }
+  const full = {
+    ...source,
+    mode: null,
+    inbox: box,
+    settings: SettingsSchema.parse({ chesly: { apiKey, owner: { ...owner, scope: 'full' }, revision } }),
+  }
+  const row = (await messagePage({ messages: [message], next_cursor: null }, direct, unsafe)).rows[0]!
+  const received = { ...message }
+  const sent = {
+    ...message,
+    id: 'msg_2',
+    sender: { is_me: true },
+    reply_to: message.id,
+    text: '了解',
+    delivery: { status: 'queued' },
+  }
+  const mock = vi.fn(async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') return Response.json(sent, { status: 201 })
+    switch (new URL(url).pathname) {
+      case '/v1/me':
+        return Response.json({ user: { id: owner.user }, key: { id: owner.key, scope: 'full' } })
+      case '/v1/accounts':
+        return Response.json({ accounts: [{ ...box, status: 'connected', display_name: 'テスト' }] })
+      case '/v1/chats/chat_1':
+        return Response.json(direct)
+      case '/v1/chats/chat_1/messages':
+        return Response.json({ messages: [received], next_cursor: null })
+      default:
+        throw Error()
+    }
+  })
+  vi.stubGlobal('fetch', mock)
+  const prepare = () => prepareReply(full, direct, row, '了解')!
+  return { direct, full, row, received, sent, mock, prepare }
+}
+it('binds preview to a single exact reply even on double confirmation', async () => {
+  const { mock, prepare } = await replyFixture()
+  const review = prepare()
+  expect(mock).not.toHaveBeenCalled()
+  expect(await Promise.all([review.confirm(), review.confirm()])).toEqual(['accepted', 'blocked'])
+  expect(mock).toHaveBeenCalledTimes(5)
+  expect(mock.mock.calls[4]).toEqual([
+    'https://api.chesly.app/v1/chats/chat_1/messages',
+    expect.objectContaining({
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + apiKey,
+        'Content-Type': 'application/json',
+        'Idempotency-Key': expect.stringMatching(/^[a-f0-9-]{36}$/),
+      },
+      credentials: 'omit',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+      redirect: 'error',
+      body: JSON.stringify({ text: '了解', reply_to: 'msg_1' }),
+    }),
+  ])
+})
+it('refuses unsuitable targets and drafts before any network activity', async () => {
+  const { mock, full, direct, row } = await replyFixture()
+  for (const value of ['', ' ', 'a\u202eb', 'x\u0000', 'a\ud800', '\u200d', 'あ'.repeat(1001), apiKey])
+    expect(prepareReply(full, direct, row, value)).toBeNull()
+  expect(prepareReply({ ...full, settings }, direct, row, '了解')).toBeNull()
+  expect(prepareReply({ ...full, inbox }, chat, row, '了解')).toBeNull()
+  expect(prepareReply(full, { ...direct, type: 'group' }, row, '了解')).toBeNull()
+  expect(prepareReply(full, direct, { ...row, truncated: true }, '了解')).toBeNull()
+  expect(prepareReply(full, direct, { ...row, sender: { ...row.sender, is_me: true } }, '了解')).toBeNull()
+  expect(mock).not.toHaveBeenCalled()
+})
+it.each(['changed', 'revoke', 'renamed', 'timeout', 'abort'])('blocks a stale reply %s', async (kind) => {
+  const { mock, prepare, received, direct, full } = await replyFixture()
+  const now = Date.now()
+  const review = prepare()
+  if (kind === 'changed') received.text = '訂正'
+  if (kind === 'renamed') direct.name = '別人'
+  if (kind === 'abort') full.current = () => false
+  if (kind === 'revoke') full.verify = async () => false
+  if (kind === 'timeout') vi.spyOn(Date, 'now').mockReturnValue(now + 61000)
+  try {
+    expect(await review.confirm()).toBe('blocked')
+    expect(mock.mock.calls.every(([, init]) => init.method === 'GET')).toBe(true)
+  } finally {
+    vi.restoreAllMocks()
+  }
+})
+it.each([
+  { delivery: { status: 'failed' } },
+  { text: '別文' },
+  { reply_to: 'msg_other' },
+  { chat_id: 'chat_2' },
+  { sender: { is_me: false } },
+  { delivery: null },
+])('never replays uncertain receipts %o', async (fields) => {
+  const { sent, prepare, mock } = await replyFixture()
+  Object.assign(sent, fields)
+  const review = prepare()
+  expect(await review.confirm()).toBe('unknown')
+  expect(await review.confirm()).toBe('blocked')
+  expect(mock).toHaveBeenCalledTimes(5)
+})
+it('never retries after losing the response to a dispatched reply', async () => {
+  const { mock, prepare } = await replyFixture()
+  const get = mock.getMockImplementation()!
+  mock.mockImplementation(async (url, init) => {
+    if (init.method === 'POST') throw Error('offline')
+    return get(url, init)
+  })
+  const review = prepare()
+  expect(await review.confirm()).toBe('unknown')
+  expect(await review.confirm()).toBe('blocked')
+  expect(mock).toHaveBeenCalledTimes(5)
+})
+it.each(['chat', 'sender'])('rejects an invisible %s name', async (kind) => {
+  const { full, direct, row } = await replyFixture()
+  if (kind === 'chat') direct.name = '\u3164'
+  else row.sender.name = '\u3164'
+  expect(prepareReply(full, direct, row, '了解')).toBeNull()
+})

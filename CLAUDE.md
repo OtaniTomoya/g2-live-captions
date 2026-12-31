@@ -322,3 +322,4 @@ module.
 - §303 src/ui/chesly-ask.tsx uses the inbox field in src/ui/dictation.tsx. See test/chesly-reader.test.ts.
 - §304 ChatList in src/ui/chesly-reader.tsx reuses session search normalization and reviewed dictation. See test/chesly-reader.test.ts.
 - §305 Manual chat pagination in src/chesly.ts and src/ui/chesly-reader.tsx. See test/chesly-reader.test.ts.
+- §306 src/chesly-reply.ts prepares one-use DM reply reviews. Transport only. Tests in test/chesly-scope.test.ts.

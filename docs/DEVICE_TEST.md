@@ -1528,3 +1528,6 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 ### §305 Manual chat pages
 - In a permitted test inbox with over 50 chats, enter a filter that matches an older chat only. Explicitly advance, check the same filter and new page count, and verify no automatic thread open. Check that dictation blocks paging and selecting the inbox again restarts at page one. Revoke access or background during fetch and verify that results disappear.
+
+### §306 Direct reply transport
+- No UI yet. When wired, use only a dedicated test account and consenting recipient. Check the original, sender, inbox, full text, one POST per approval, offline failure and uncertain delivery without retry.
