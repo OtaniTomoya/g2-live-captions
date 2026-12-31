@@ -35,7 +35,7 @@ import { readPrimary } from '../src/calendar'
 import { chatPage } from '../src/chesly-messages'
 import { matches } from '../src/ui/chesly-match'
 
-async function open(live = false, agenda?: Agenda) {
+async function open(live = false, agenda?: Agenda, chats = [chat]) {
   const mock = vi.fn(async (url: string) => {
     const path = new URL(url).pathname
     if (path === '/v1/me')
@@ -47,7 +47,7 @@ async function open(live = false, agenda?: Agenda) {
           { id: 'acct_a', network: 'email', status: 'connected', display_name: 'メール' },
         ],
       })
-    if (path === '/v1/chats') return Response.json({ chats: [chat], next_cursor: null })
+    if (path === '/v1/chats') return Response.json({ chats, next_cursor: null })
     if (path === '/v1/chats/chat_1') return Response.json(chat)
     if (path === '/v1/chats/chat_1/messages') return Response.json({ messages: [message], next_cursor: null })
     throw Error()
@@ -577,5 +577,69 @@ it.each(['phone', 'live', 'discard', 'exit', 'cancel', 'preset', 'tasks'])(
     await click(byText('この内容でAIに質問', 'ion-button'))
     await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce())
     expect(ask.mock.calls[0]?.[0].question).toBe('修正後')
+  },
+)
+
+it('filters only loaded chats and keeps same-name candidates distinct', async () => {
+  const { mock } = await open(false, undefined, [
+    chat,
+    { ...chat, id: 'chat_2', type: 'group' },
+    { ...chat, id: 'chat_3', name: '別の連絡先' },
+  ])
+  const field = $('ion-input[label="チャット名またはID"]')
+  await input(field, '該当なし')
+  expect(top().textContent).toContain('一致するチャットはありません')
+  await input(field, 'ＣＨＡＴ＿２')
+  expect(top().textContent).toContain('chat_2')
+  expect(top().textContent).not.toContain('chat_1')
+  await input(field, '連 絡')
+  expect(top().querySelectorAll('ion-item[button]')).toHaveLength(3)
+  expect(top().textContent).toContain('グループ')
+  await click(byText('絞り込みを解除', 'ion-button'))
+  expect(mock).toHaveBeenCalledTimes(5)
+})
+it.each(['apply', 'discard', 'hide', 'refresh', 'live'])(
+  'reviews spoken chat filters before opening: %s',
+  async (kind) => {
+    const { h, mock } = await open(kind === 'live', undefined, [chat, { ...chat, id: 'chat_2', name: '雑談' }])
+    let finish!: () => void
+    const result = new Promise<{ text: string }>((resolve) => {
+      finish = () => resolve({ text: '連絡。' })
+    })
+    const cancel = vi.fn()
+    const voice = vi.fn(() => ({ finish, cancel, result }))
+    h.env.controller.dictatePhone = voice
+    h.env.controller.dictate = voice
+    const field = $('ion-input[label="チャット名またはID"]')
+    await input(field, '雑談')
+    await click($('[data-testid=begin-voice]'))
+    expect(voice).toHaveBeenCalledOnce()
+    if (kind === 'hide' || kind === 'refresh') {
+      if (kind === 'hide') window.dispatchEvent(new Event('pagehide'))
+      else await click(byText('受信箱の一覧を再取得', 'ion-button'))
+      await settle()
+      expect(cancel).toHaveBeenCalledOnce()
+      finish()
+      await settle()
+      expect(top().textContent).not.toContain('連絡。')
+      expect(top().querySelector('[data-testid=voice-chat-filter]')).toBeNull()
+      return
+    }
+    await click(byText('話し終えた', 'ion-button'))
+    await vi.waitFor(() => expect(top().textContent).toContain('連絡。'))
+    await click($('ion-item[button]'))
+    expect(mock).toHaveBeenCalledTimes(5)
+    await click(kind === 'discard' ? byText('破棄', 'ion-button') : $('[data-testid=use-voice]'))
+    expect(mock).toHaveBeenCalledTimes(5)
+    if (kind === 'discard') {
+      expect(top().textContent).toContain('chat_2')
+      expect(top().textContent).not.toContain('chat_1')
+      return
+    }
+    expect(top().textContent).toContain('chat_1')
+    expect(top().textContent).not.toContain('chat_2')
+    await click($('ion-item[button]'))
+    await vi.waitFor(() => expect(top().textContent).toContain(message.text))
+    expect(mock).toHaveBeenCalledTimes(9)
   },
 )

@@ -1522,3 +1522,6 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 ### §303 Dictated inbox question
 - With synthetic messages try an idle phone and both live mic choices. Confirm no capture before excerpt selection, live gap and return to captions, preview, discard, correction and separate explicit send. Hide or revoke during capture and check no late result, retained audio, automatic AI call or reply.
+
+### §304 Chat filtering
+- With synthetic same-name contacts and a group, try typed and spoken filters, discard and clear. Verify only a tap opens the selected ID. Check no extra Chesly call before selection and cancellation on background, refresh and switching to meeting matching.
