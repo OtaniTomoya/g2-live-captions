@@ -155,6 +155,8 @@ function reserved(value: string, origins: Iterable<string>) {
   const name = host(value)
   return Array.from(origins).some((o) => host(o) === name)
 }
+export const DIGEST_WORKERS: ReadonlySet<string> = new Set<string>()
+export const digestOrigin = () => appService(DIGEST_WORKERS)
 export const REMINDER_WORKERS: ReadonlySet<string> = new Set<string>()
 export const AUDIENCE_WORKERS: ReadonlySet<string> = new Set<string>()
 export const calendarOrigin = () => dedicated(CALENDAR_WORKERS)
@@ -268,6 +270,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
         ONEDRIVE_WORKERS,
         CALENDAR_WORKERS,
         REMINDER_WORKERS,
+        DIGEST_WORKERS,
         AUDIENCE_WORKERS,
         ARCHIVE_WORKERS,
         RAINDROP_ORIGINS,
@@ -327,6 +330,7 @@ export function allowedSearx(origin: string): boolean {
       ...ONEDRIVE_WORKERS,
       ...CALENDAR_WORKERS,
       ...REMINDER_WORKERS,
+      ...DIGEST_WORKERS,
       ...AUDIENCE_WORKERS,
       ...ARCHIVE_WORKERS,
       ...RAINDROP_ORIGINS,
@@ -383,6 +387,7 @@ export function networkWhitelist(): readonly string[] {
       ...ONEDRIVE_WORKERS,
       ...CALENDAR_WORKERS,
       ...REMINDER_WORKERS,
+      ...DIGEST_WORKERS,
       ...AUDIENCE_WORKERS,
       ...ARCHIVE_WORKERS,
       ...RAINDROP_ORIGINS,

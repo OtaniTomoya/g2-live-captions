@@ -1503,3 +1503,6 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 ### §297 Owner digest service
 - No phone integration yet. Verify standard builds make no digest requests. Before eventual acceptance verify the dedicated sender and owner-only binding, no forwarding, zone, API isolation, logging disabled and persisted claim across upgrades. Never send live mail in automated tests.
+
+### §298 Digest transport
+- No activation yet. In a later private build verify only the dedicated HTTPS origin receives the dedicated key. Rotate the fixed recipient, sender or zone after approval. Confirm inspection alone and no content transfer. Check 06:00 and noon by service zone. Abort during handoff and check unknown with no retry. Use synthetic fixtures.
