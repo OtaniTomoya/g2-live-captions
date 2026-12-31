@@ -37,7 +37,10 @@ type Job = {
   ask: (request: ChatRequest, signal: AbortSignal) => Promise<ChatReply>
 }
 function stamp(s: string | null) {
-  return s ? Date.parse(s) : NaN
+  if (!s) return NaN
+  // Round up for the open lower and closed upper millisecond boundaries.
+  const tail = /\.[0-9]{3}([0-9]+)/u.exec(s)?.[1]
+  return Date.parse(s.replace(/(\.[0-9]{3})[0-9]+/u, '$1')) + Number(!!tail && /[1-9]/u.test(tail))
 }
 function requireValid(ok: unknown): asserts ok {
   if (!ok) throw Error('daily unavailable')
@@ -89,8 +92,8 @@ export async function runDaily({ db, settings, generation, signal: lifetime, cur
         return result.data
       }
       const page = await read()
-      partial ||= page.more || page.excluded
-      if (page.rows.some((m) => !Number.isFinite(stamp(m.at)))) {
+      partial ||= page.more
+      if (page.excluded || page.rows.some((m) => !Number.isFinite(stamp(m.at)))) {
         partial = true
         continue
       }

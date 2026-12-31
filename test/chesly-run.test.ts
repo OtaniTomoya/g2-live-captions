@@ -141,3 +141,24 @@ it('bounds calls across threads, deduplicates titles and reports partial coverag
   expect(await runDaily(job)).toMatchObject({ outcome: 'partial', added: 1 })
   expect(ask).toHaveBeenCalledTimes(5)
 })
+it('never crosses missing context to act on an older request', async () => {
+  const { job, messages, ask } = await fixture()
+  messages[0]!.sent_at = new Date(at - 7000).toISOString()
+  messages.unshift(
+    { ...message, id: 'msg_latest', text: '了解' },
+    { ...message, id: 'msg_gap', text: '', truncated: true, sent_at: new Date(at - 6000).toISOString() },
+  )
+  expect(await runDaily(job)).toMatchObject({ outcome: 'partial', added: 0 })
+  expect(ask).not.toHaveBeenCalled()
+})
+it('excludes a message a fraction of a millisecond past the cutoff', async () => {
+  const { job, messages, chats, ask } = await fixture()
+  messages[0]!.sent_at = chats[0]!.last_message_at = new Date(at).toISOString().replace('000Z', '000500Z')
+  expect(await runDaily(job)).toMatchObject({ outcome: 'partial', added: 0 })
+  expect(ask).not.toHaveBeenCalled()
+})
+it('keeps submillisecond messages above the open lower boundary', async () => {
+  const { job, messages, chats } = await fixture()
+  messages[0]!.sent_at = chats[0]!.last_message_at = new Date(at - 86400000).toISOString().replace('000Z', '000001Z')
+  expect(await runDaily(job)).toMatchObject({ outcome: 'completed', added: 1 })
+})
