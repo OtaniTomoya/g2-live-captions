@@ -6,11 +6,13 @@ import { evChecked, Hint, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
 
 export function DashboardSettings() {
-  const { store, nav, overlays, controller } = useEnv()
+  const { store, nav, overlays, controller, agenda } = useEnv()
   const { settings } = useData()
   const origin = dashboardOrigin()
   const [tasks, selectTasks] = useState(false)
   const [recap, selectRecap] = useState(false)
+  const [calendar, selectCalendar] = useState<string>()
+  const event = agenda && calendar && calendar === agenda.generation ? { generation: calendar, agenda } : undefined
   const [busy, wait] = useState(false)
   const [reload, retry] = useState(0)
   const [status, set] = useState<{ value?: DashboardPermission | undefined } | 'error'>()
@@ -40,7 +42,8 @@ export function DashboardSettings() {
   const value = status && status !== 'error' ? status.value : undefined
   const enabled = value?.state === 'active'
   const ready = origin && store.dashboardAvailable() && !settings.privateMode
-  const labels = (t: boolean, r: boolean) => [t ? 'やること' : '', r ? '要約' : ''].filter(Boolean).join('・')
+  const labels = (t: boolean, r: boolean, c?: string) =>
+    [c ? '次の予定の時刻' : '', t ? 'やること' : '', r ? '要約' : ''].filter(Boolean).join('・')
   async function change(enable: boolean | 'refresh') {
     if (!status || status === 'error' || pending.current || !origin) return
     const life = new AbortController()
@@ -60,21 +63,23 @@ export function DashboardSettings() {
       if (!current()) return
       if (enable === 'refresh') {
         if (!ready || value?.state !== 'active') return
-        await store.refreshDashboard(value.generation, foreground)
+        await store.refreshDashboard(value.generation, foreground, agenda)
       } else if (enable) {
-        if (!ready || (!tasks && !recap) || (value && value.state !== 'off')) return
+        if (!ready || (!tasks && !recap && !event) || (value && value.state !== 'off')) return
         const ok = await overlays.confirm({
           header: 'ダッシュボードに表示しますか？',
           message:
-            labels(tasks, recap) +
-            'を端末内に保存し、以後の変更も反映します。専用サーバー（' +
+            labels(tasks, recap, event?.generation) +
+            'を端末内に保存し、以後の変更も反映します。' +
+            (event ? '予定は開始時刻と表示作成日時のみです。アプリ停止中は翌日も前回表示が残る場合があります。' : '') +
+            '専用サーバー（' +
             origin +
             '）には形式番号が送られ、接続元IP・アプリの版・通信時刻が分かります。通信できない場合や解除後も、グラスに前回の表示が残ることがあります。テスト用データで本文が送信されないことを確認してから許可してください。',
           confirm: '確認して許可',
           signal: life.signal,
         })
         if (!ok || !current()) return
-        await store.enableDashboard(value?.generation, origin, tasks, recap, current)
+        await store.enableDashboard(value?.generation, origin, tasks, recap, current, event)
       } else if (value && value.state !== 'off') await store.disableDashboard(value.generation, value.state)
       if (current())
         overlays.toast(
@@ -128,7 +133,7 @@ export function DashboardSettings() {
           <>
             {value?.state === 'active' && (
               <ion-item>
-                <ion-label>{labels(value.tasks, value.recap)}</ion-label>
+                <ion-label>{labels(value.tasks, value.recap, value.calendar)}</ion-label>
               </ion-item>
             )}
             {enabled && (
@@ -160,10 +165,22 @@ export function DashboardSettings() {
                 要約
               </ion-toggle>
             </ion-item>
+            <ion-item>
+              <ion-toggle
+                disabled={!ready || busy || !agenda?.generation}
+                checked={!!event}
+                onionChange={(e: Event) => selectCalendar(evChecked(e) ? agenda?.generation : undefined)}
+              >
+                次の予定の時刻
+              </ion-toggle>
+            </ion-item>
+            <Hint>
+              カレンダー接続時のみ。当日の次の開始時刻と表示作成日時を端末に保存します。予定名は含めません。アプリ停止中は表示が残るため、復帰時に更新します。
+            </Hint>
             <ion-button
               expand="block"
               fill="clear"
-              disabled={!status || !ready || busy || (!tasks && !recap)}
+              disabled={!status || !ready || busy || (!tasks && !recap && !event)}
               onClick={() => void change(true)}
             >
               表示内容を確認して許可

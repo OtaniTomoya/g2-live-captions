@@ -148,13 +148,16 @@ function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDep
   useLayoutEffect(() => watchReminders(env), [env])
   useLayoutEffect(
     () =>
-      env.store.observeDashboard(env.controller, (reason) =>
-        env.overlays.toast(
-          reason === 'stale'
-            ? '設定が変わりダッシュボードの更新が止まりました。削除した内容も残る場合があります。Evenアプリでカードを外し、アプリを開き直してください。'
-            : 'ダッシュボードを更新できません。Evenアプリでカードを外し、表示許可を確認してください。',
-          'danger',
-        ),
+      env.store.observeDashboard(
+        env.controller,
+        (reason) =>
+          env.overlays.toast(
+            reason === 'stale'
+              ? '設定が変わりダッシュボードの更新が止まりました。削除した内容も残る場合があります。Evenアプリでカードを外し、アプリを開き直してください。'
+              : 'ダッシュボードを更新できません。Evenアプリでカードを外し、表示許可を確認してください。',
+            'danger',
+          ),
+        env.agenda,
       ),
     [env],
   )

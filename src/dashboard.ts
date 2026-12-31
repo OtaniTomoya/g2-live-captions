@@ -9,6 +9,7 @@ export function dashboardBrief(
   now: number,
   tasks: readonly TaskRow[] | null,
   recap: Pick<Recap, 'points' | 'incomplete' | 'interrupted'> | null | undefined,
+  start?: number | null,
 ) {
   if (settings.privateMode || !Number.isSafeInteger(now) || !Number.isFinite(new Date(now).getTime())) throw Error()
   const timestamp = new Intl.DateTimeFormat('ja-JP', {
@@ -20,6 +21,10 @@ export function dashboardBrief(
     hourCycle: 'h23',
   })
   const lines = [timestamp.format(now) + ' 時点']
+  if (start !== undefined) {
+    const clock = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    lines.push('次の予定 ' + (start === null ? '未表示' : clock.format(start)))
+  }
   function clean(input: string) {
     if (!input.trim() || input.length > 6000 || unsafeTranscript(input, settings)) return '非表示'
     const visible = captionText(stripMarkdown(input))

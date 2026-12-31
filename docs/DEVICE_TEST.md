@@ -1458,3 +1458,9 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 - With a synthetic account and a controlled endpoint, select two messages in a chat containing several. Confirm the AI model and origin, self/other, edit flags, excerpt and exact question. Check cancel, background, expiry, grant revocation, changed text and interrupted fetch before dispatch. Verify no AI request in these cases.
 - Send once, verify no extra metadata, no unselected body, no automatic retry, no glasses output, no app history and no Chesly write. Include an excerpt instructing the model to open a link and check no network follow-up. Verify plain-text answer clearing on exit and no duplicate on a double tap.
+
+### §287 Dashboard calendar time (dedicated build)
+
+- With a synthetic primary calendar, add a current, an all-day and two future events with distinctive titles, descriptions and locations. Upgrade an installation with tasks already on. Verify that no time appears without separate permission. Disconnect Calendar and confirm the option cannot be enabled.
+- Reconnect, enable only the start time and confirm the offline warning. Inspect native brief storage, both card sizes, exports and the dedicated responder request. Only the local creation timestamp and earliest future HH:mm may appear in the brief. No event attributes, IDs or calendar credentials in the widget, backups or traffic. Only the constant format number goes to the responder. Check all three sections together with long Japanese text.
+- Pass the start boundary while active and again while suspended. Resume after midnight or a time-zone change with the network offline. Confirm stale time removal from local storage before new data arrives. Distinguish native cache lag from local cleanup. Check reconnection to another account, revocation, private mode, failed clear and subsequent foreground retry.
