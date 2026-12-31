@@ -5,6 +5,7 @@ import { newResetId } from './config'
 import type { AppDB } from './db'
 import { sanitizeGlyphs, unsafeTranscript, withoutWebLinks } from './glasses/text'
 import { type Booking, booking, pendingMail } from './reminder-mail'
+import { watchDue } from './task-due'
 import { type Result, TaskExpired } from './tasks'
 import type { Env } from './ui/env'
 
@@ -67,22 +68,25 @@ export function watchReminders(env: Env) {
   const { store, controller, translate, overlays } = env
   const db = store.db
   let timer: ReturnType<typeof setTimeout> | undefined
+  let retryRead: ReturnType<typeof setTimeout> | undefined
   let sub: { unsubscribe(): void } | undefined
   let rows: Reminder[] = []
   let hidden = document.hidden
   let saving = false
+  let ready = false
   const failures = new Set<'read' | 'write'>()
   const warned = new Set<string>()
   function display(id = '', label = '') {
     const primary = controller.reminder?.(id, label)
     const second = translate?.reminder?.(id, label)
-    return primary || second
+    return !!(primary || second)
   }
   function error(kind: 'read' | 'write') {
     if (!store.active() || hidden || document.hidden) return
     if (!failures.has(kind)) overlays.toast('通知の記録を確認できません。再試行します。', 'danger')
     failures.add(kind)
   }
+  const tasks = watchDue(env, tick, display)
   function tick() {
     clearTimeout(timer)
     if (hidden || !store.active()) {
@@ -93,6 +97,10 @@ export function watchReminders(env: Env) {
     const pending = rows.filter((r) => !r.shown)
     const row = pending[0]
     const delay = row ? row.at - now : Infinity
+    if (tasks.tick(ready && (!row || delay > 0))) {
+      timer = setTimeout(tick, 500)
+      return
+    }
     if (!row || delay > 0 || store.get().settings.privateMode) {
       display()
       if (row) timer = setTimeout(tick, delay > 0 ? Math.min(delay, 30000) : 30000)
@@ -147,19 +155,23 @@ export function watchReminders(env: Env) {
       })
   }
   function read() {
+    ready = false
+    clearTimeout(retryRead)
     sub?.unsubscribe()
     if (hidden || !store.active()) return
     const retry = () => {
       if (hidden || !store.active()) return
+      ready = false
       rows = []
       display()
       error('read')
       clearTimeout(timer)
-      timer = setTimeout(read, 5000)
+      retryRead = setTimeout(read, 5000)
     }
     sub = reminderRows(db).subscribe({
       next(value) {
         if (!value) return retry()
+        ready = true
         failures.delete('read')
         for (const id of warned) if (!value.some((r) => r.id === id)) warned.delete(id)
         for (const id of tried) if (!value.some((r) => r.mail?.id === id)) tried.delete(id)
@@ -172,6 +184,8 @@ export function watchReminders(env: Env) {
   }
   function hide() {
     hidden = true
+    clearTimeout(retryRead)
+    tasks.hide()
     sub?.unsubscribe()
     rows = []
     tick()
@@ -179,10 +193,11 @@ export function watchReminders(env: Env) {
   function refresh() {
     if (document.hidden) return hide()
     hidden = false
+    tasks.resume()
     read()
   }
   const unsubscribe = store.subscribe(() => {
-    if (rows.length) tick()
+    tick()
   })
 
   document.addEventListener('visibilitychange', refresh)
@@ -191,6 +206,7 @@ export function watchReminders(env: Env) {
   refresh()
   return () => {
     unsubscribe()
+    tasks.dispose()
     document.removeEventListener('visibilitychange', refresh)
     window.removeEventListener('pagehide', hide)
     window.removeEventListener('pageshow', refresh)

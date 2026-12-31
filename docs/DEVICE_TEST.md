@@ -1483,3 +1483,8 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 - Check default off, explicit account fetch, disabled disconnected accounts, 1–5 selection, identity or label change between checks, destination and billing notice. Leave the page or wait five minutes and confirm the selection disappears.
 - Verify no calls in a session or translation. Approve with synthetic direct messages, check immediate run, midnight rollover, same-day resume, background cancellation and interruption status. Disconnect offline or change the AI model and confirm old consent cannot restart. Confirm no external task or reply is sent.
+
+### §293 Due-day task notices
+
+- Upgrade v40 with existing tasks. Add synthetic Chesly tasks manually and automatically. Check only new open tasks due today trigger generic local notices, grouped without titles. Confirm phone and lens independently, including translation and a timed reminder taking priority. No mail or new network activity.
+- Verify foreground resume, private mode, midnight, zone change, cancellation, due edit, removal and interrupted lens delivery. Confirm stable delivery for four seconds, no repeats on reload, and no notification authorization after restoring a backup.
