@@ -161,3 +161,15 @@ it.each(['malformed', 'oversize', 'cancel', 'error', 'http', 'redirect', 'extra'
     expect(send).toHaveBeenCalledTimes(2)
   },
 )
+
+it('skips without inspection if persisted approval was withdrawn', async () => {
+  const g = gate()
+  g.verify.mockResolvedValue(false)
+  expect(await deliverDigest(g, target, data)).toBe('skipped')
+  expect(send).not.toHaveBeenCalled()
+})
+it('distinguishes unavailable inspection from withdrawn approval', async () => {
+  send.mockRejectedValueOnce(Error('offline'))
+  expect(await deliverDigest(gate(), target, data)).toBe('unavailable')
+  expect(send).toHaveBeenCalledOnce()
+})

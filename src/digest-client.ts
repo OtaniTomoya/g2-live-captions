@@ -57,7 +57,7 @@ function transport(gate: Gate, service: z.infer<typeof endpoint>, payload?: Payl
       !payload?.items.some((t) => unsafeExcerpt(t, settings))
     )
   }
-  async function post(delivery?: { target: Connection; sent: () => void }) {
+  async function post(delivery?: { target: Connection; sent: () => void }, inspecting?: () => void) {
     if (!active() || !(await abortable(verify(), signal)) || !active()) throw Error()
     const body = new URLSearchParams({ action: 'inspect' })
     if (delivery && payload) {
@@ -71,6 +71,7 @@ function transport(gate: Gate, service: z.infer<typeof endpoint>, payload?: Payl
       body.set('items', JSON.stringify(payload.items))
       delivery.sent()
     }
+    inspecting?.()
     const res = await abortable(
       fetch(service.origin + '/digest', {
         method: 'POST',
@@ -112,8 +113,11 @@ export async function deliverDigest(gate: Gate, input: Connection, data: Payload
     const payload = envelope.parse(data)
     const { post, active } = transport(gate, target, payload)
     if (!active() || morningDay(target.zone, Date.now()) !== payload.day) return 'skipped'
-    failure = 'unavailable'
-    const found = binding.parse(await post())
+    const found = binding.parse(
+      await post(undefined, () => {
+        failure = 'unavailable'
+      }),
+    )
     if (found.pin !== target.pin || found.zone !== target.zone) return 'changed'
     failure = 'skipped'
     const result = answer.parse(
