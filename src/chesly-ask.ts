@@ -21,7 +21,7 @@ export const inboxExcerpts = z
   .max(10)
   .refine((rows) => rows.reduce((total, row) => total + Array.from(row.text).length, 0) <= 6000)
 export type Excerpts = z.infer<typeof inboxExcerpts>
-export type InboxAsk = { excerpts: Excerpts; verify: () => Promise<boolean> }
+export type InboxAsk = { tasks?: 'email' | 'messages'; excerpts: Excerpts; verify: () => Promise<boolean> }
 export function projectMessages(selected: InboxMessage[], settings: Settings): Excerpts | null {
   const parsed = inboxExcerpts.safeParse(
     selected.map(({ sender, text, truncated, edited }) => ({ self: sender.is_me, text, truncated, edited })),
