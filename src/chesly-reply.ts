@@ -30,7 +30,8 @@ function visible(value: string | null) {
 export function replyTarget(source: Source, chat: Chat, original: InboxMessage) {
   return (
     source.settings.chesly?.owner.scope === 'full' &&
-    chat.type === 'dm' &&
+    (chat.type === 'dm' ||
+      (chat.type === 'group' && Number.isSafeInteger(chat.member_count) && (chat.member_count ?? 0) >= 2)) &&
     visible(chat.name) &&
     intactLabel(chat) &&
     chat.network.toLowerCase() !== 'email' &&
@@ -73,9 +74,10 @@ export function prepareReply(source: Source, chat: Chat, original: InboxMessage,
   const revision = linked.revision
   const start = Date.now()
   let used = false
-  async function confirm(): Promise<Outcome> {
+  async function confirm(allMembers?: number): Promise<Outcome> {
     if (used) return 'blocked'
     used = true
+    if (target.type === 'group' && allMembers !== target.member_count) return 'blocked'
     let dispatched = false
     try {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(25000)])
@@ -90,7 +92,7 @@ export function prepareReply(source: Source, chat: Chat, original: InboxMessage,
         Date.now() >= start &&
         Date.now() - start < 60000
       if (!live()) return 'blocked'
-      const result = await listCheslyMessages({ ...source, signal: deadline, current: live }, target)
+      const result = await listCheslyMessages({ ...source, signal: deadline, current: live }, target, 'reply')
       if (!('data' in result) || !unchangedMessages([message], result.data.rows)) return 'blocked'
       const url = CHESLY_API + '/v1/chats/' + target.id + '/messages'
       if (containsStoredKey(url, settings) || !live() || !(await abortable(source.verify(), deadline)) || !live())

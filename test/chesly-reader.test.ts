@@ -972,3 +972,72 @@ it.each(['allowed', 'revoked', 'hidden', 'rejected'])(
     }
   },
 )
+
+it.each(['ok', 'missing', 'changed', 'early', 'email', 'invalid', 'read', 'failed', 'renamed'])(
+  'checks all-member group approval %s',
+  async (kind) => {
+    const target = {
+      ...chat,
+      type: 'group',
+      network: kind === 'email' ? 'email' : 'line',
+      member_count: kind === 'invalid' ? 1 : 4,
+    }
+    const { mock } = await open(false, undefined, [target], null, kind !== 'read')
+    const get = mock.getMockImplementation()!
+    let reads = 0
+    mock.mockImplementation(async (url, init) => {
+      if (url.endsWith('/chat_1')) {
+        reads++
+        if (reads === 2 && kind === 'early') return Response.json({ ...target, member_count: 5 })
+        if (reads === 3) {
+          if (kind === 'missing') return Response.json({ ...target, member_count: null })
+          if (kind === 'changed') return Response.json({ ...target, member_count: 3 })
+          if (kind === 'failed') throw Error()
+          if (kind === 'renamed') return Response.json({ ...target, name: 'another' })
+        }
+        return Response.json(target)
+      }
+      if (kind === 'read' && url.includes('/messages?'))
+        return Response.json({ messages: [{ ...message, truncated: false }], next_cursor: null })
+      return get(url, init)
+    })
+    await click($('ion-item[button]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('下書きのみ'))
+    if (['email', 'invalid', 'read'].includes(kind)) {
+      expect(top().textContent).not.toContain('全員に返信')
+      expect(top().textContent).not.toContain('返信を書く')
+      return
+    }
+    await click(replyButton('全員に返信'))
+    await input($('ion-textarea[label="返信の下書き"]'), '了解')
+    await click(replyButton(previewReply))
+    for (const label of ['表示人数 4人', '入れ替わり', 'chat_1', '連絡', '了解'])
+      expect(top().textContent).toContain(label)
+    const sendGroup = 'はい、グループ全員に送信'
+    const mark = async (index: number) =>
+      ion(top().querySelectorAll<HTMLElement>('ion-checkbox')[index]!, 'ionChange', { checked: true })
+    await mark(0)
+    await click(replyButton(sendGroup))
+    expect(mock).toHaveBeenCalledTimes(9)
+    await mark(1)
+    await click(replyButton('下書きに戻る'))
+    await click(replyButton(previewReply))
+    await mark(1)
+    await click(replyButton(sendGroup))
+    expect(mock).toHaveBeenCalledTimes(9)
+    await mark(0)
+    const button = replyButton(sendGroup)
+    button.click()
+    button.click()
+    await vi.waitFor(() =>
+      expect(top().textContent).toContain(kind === 'ok' ? '返信を受け付けました' : '送信していません'),
+    )
+    expect(reads).toBe(kind === 'early' ? 2 : 3)
+    const posts = mock.mock.calls.filter(([, init]) => init?.method === 'POST')
+    expect(posts).toHaveLength(kind === 'ok' ? 1 : 0)
+    if (kind === 'ok') {
+      expect(mock.mock.calls.at(-2)![0]).toMatch(/chats\/chat_1$/)
+      expect(posts[0]![1]!.body).toBe(JSON.stringify({ text: '了解', reply_to: 'msg_1' }))
+    }
+  },
+)

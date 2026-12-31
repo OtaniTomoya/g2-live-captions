@@ -17,6 +17,7 @@ const chat = z.object({
   network: queryInbox.shape.network,
   name: label.nullable(),
   type: z.enum(['dm', 'group']),
+  member_count: z.int().min(2).optional().catch(undefined),
   is_archived: z.boolean(),
   is_message_request: z.boolean(),
   last_message_at: timestamp,
