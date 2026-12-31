@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { digestKey, digestZone } from './digest-wire'
 import { homeEntity } from './home-state'
 import { homeToken, includesHomeToken } from './home-token'
 import { RateSchema } from './llm/pricing'
@@ -370,6 +371,16 @@ export const mailRecord = z.strictObject({
   generation: z.string().regex(/^[a-f0-9]{32}$/),
   apiKey: z.string().regex(/^g2rm_[A-Za-z0-9_-]{43}$/),
 })
+export const digestEndpoint = z.strictObject({ origin: mailRecord.shape.origin, apiKey: digestKey })
+export const digestBinding = z.strictObject({
+  pin: z
+    .base64()
+    .length(44)
+    .regex(/[AEIMQUYcgkosw048]=$/),
+  zone: digestZone,
+})
+export const digestConnection = digestEndpoint.extend(digestBinding.shape)
+export const digestRecord = z.strictObject({ revision: z.uuidv4(), connection: digestConnection })
 export const bookmarkConnection = z.strictObject({
   service: z.enum(['raindrop', 'karakeep']),
   origin: mailRecord.shape.origin,
@@ -496,6 +507,7 @@ export const DEFAULT_SETTINGS = {
   mail: null,
   calendar: null,
   todoist: null,
+  digest: null,
   chesly: null,
   home: null,
   caldav: null,
@@ -566,6 +578,7 @@ export const SettingsSchema = z.object({
   audience: audienceRecord.nullable().catch(null),
   mail: mailRecord.nullable().catch(null),
   calendar: calendarRecord.catch(null),
+  digest: digestRecord.nullable().catch(null),
   chesly: cheslyRecord.nullable().catch(null),
   home: homeRecord.nullable().catch(null),
   caldav: caldavRecord.nullable().catch(null),
@@ -902,6 +915,8 @@ export function resetDocument(id: string): string {
 
 export function containsIntegrationKey(value: string, settings: Settings) {
   return (
+    (!!settings.digest &&
+      (value.includes(settings.digest.connection.apiKey) || value.includes(settings.digest.connection.pin))) ||
     (!!settings.chesly && value.includes(settings.chesly.apiKey)) ||
     (!!settings.home && value.includes(settings.home.apiKey)) ||
     (!!settings.caldav && caldavForms(settings.caldav.apiKey).some((form) => value.includes(form))) ||
@@ -942,6 +957,12 @@ export function unsafeCheslyOwner(owner: z.infer<typeof cheslyOwner>, s: Setting
   return [owner.user, owner.key].some(
     (v) => containsStoredKey(v, s) || SECRET_FORMATS.some((re) => v.replace(/^key_/, '').search(re) >= 0),
   )
+}
+function unsafeDigest(s: Settings) {
+  if (!s.digest) return false
+  const { apiKey, pin } = s.digest.connection
+  const rest = { ...s, digest: null }
+  return transientKeyConflict(apiKey, rest) || transientKeyConflict(pin, rest)
 }
 function unsafeChesly(s: Settings) {
   const c = s.chesly
@@ -1002,6 +1023,7 @@ function decodeSettings(raw: string): Settings {
   const parsed = SettingsSchema.safeParse(json)
   if (
     !parsed.success ||
+    unsafeDigest(parsed.data) ||
     unsafeChesly(parsed.data) ||
     unsafeHome(parsed.data) ||
     (parsed.data.caldav && caldavKeyConflict(parsed.data.caldav.apiKey, parsed.data)) ||
@@ -1047,6 +1069,8 @@ export async function saveSettings(store: KeyValueStore, s: Settings, active?: (
     throw Error('Obsidianの接続設定と専用トークンを確認してください。')
   if (!davRecord.nullable().safeParse(s.webdav).success || conflictingDavKey(s))
     throw Error('WebDAVの接続設定と専用パスワードを確認してください。')
+  if (!digestRecord.nullable().safeParse(s.digest).success || unsafeDigest(s))
+    throw Error('朝メールの接続設定を確認してください。')
   if (!cheslyRecord.nullable().safeParse(s.chesly).success || unsafeChesly(s))
     throw Error('Chesly の接続設定を確認してください。')
   if (!homeRecord.nullable().safeParse(s.home).success || unsafeHome(s))
@@ -1123,6 +1147,7 @@ export function withoutKeys(s: Settings): Settings {
     mail: null,
     calendar: null,
     todoist: null,
+    digest: null,
     chesly: null,
     home: null,
     caldav: null,
@@ -1170,6 +1195,10 @@ export function redact(text: string, s: Settings): string {
     keys.add(s.webdav.apiKey)
     keys.add(btoa('g2:' + s.webdav.apiKey))
   }
+  if (s.digest) {
+    keys.add(s.digest.connection.apiKey)
+    keys.add(s.digest.connection.pin)
+  }
   if (s.chesly) keys.add(s.chesly.apiKey)
   if (s.home) keys.add(s.home.apiKey)
   if (s.caldav) for (const key of caldavForms(s.caldav.apiKey)) keys.add(key)
@@ -1214,6 +1243,7 @@ function matchesStoredKey(settings: Settings, matches: (key: string) => boolean)
     Object.values(settings.bookmarks).some((record) => !!record && matches(record.apiKey)) ||
     (!!settings.obsidian && matches(settings.obsidian.apiKey)) ||
     (!!settings.webdav && (matches(settings.webdav.apiKey) || matches(btoa('g2:' + settings.webdav.apiKey)))) ||
+    (!!settings.digest && (matches(settings.digest.connection.apiKey) || matches(settings.digest.connection.pin))) ||
     (!!settings.chesly && matches(settings.chesly.apiKey)) ||
     (!!settings.home && matches(settings.home.apiKey)) ||
     (!!settings.caldav && caldavForms(settings.caldav.apiKey).some(matches)) ||

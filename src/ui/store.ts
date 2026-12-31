@@ -41,6 +41,7 @@ import {
   type SessionRow,
   saveMode,
 } from '../db'
+import { readDigest, resetMalformedDigest, setDigest } from '../digest-ledger'
 import { sameDestination } from '../github-connection'
 import { googleTaskAccountCurrent, replaceGoogleTaskAccount } from '../google-task-account'
 import { BUILTIN_MODES, type Mode, ModeSchema, sameModeLabel } from '../modes'
@@ -163,6 +164,7 @@ function sameCaldav(a: Settings['caldav'], b: Settings['caldav']) {
 }
 function samePersonal(a: Settings, b: Settings) {
   return (
+    JSON.stringify(a.digest) === JSON.stringify(b.digest) &&
     JSON.stringify(a.chesly) === JSON.stringify(b.chesly) &&
     JSON.stringify(a.home) === JSON.stringify(b.home) &&
     sameCaldav(a.caldav, b.caldav) &&
@@ -210,7 +212,7 @@ export class AppStore {
         next ??= fn(expected)
         const unlink =
           expected.privateMode &&
-          (['chesly', 'home', 'webdav', 'obsidian'] as const).some(
+          (['digest', 'chesly', 'home', 'webdav', 'obsidian'] as const).some(
             (k) =>
               expected[k] && next[k] === null && JSON.stringify({ ...expected, [k]: null }) === JSON.stringify(next),
           )
@@ -366,6 +368,25 @@ export class AppStore {
     // token or erase a newer connection when it writes an unrelated preference.
     if (!checked && !samePersonal(await loadSettings(this.kv, { verifyOnly: true }), this.data.settings))
       throw new ExpiredScreen()
+    const before = this.data.settings
+    if (before.digest || settings.digest) {
+      const changed = JSON.stringify(before.digest) !== JSON.stringify(settings.digest)
+      if (changed && settings.digest && before.digest?.revision === settings.digest.revision) throw new ExpiredScreen()
+      const row = await readDigest(this.db).catch((error) => {
+        if (!(error instanceof z.ZodError)) throw error
+        return resetMalformedDigest(this.db, () => true)
+      })
+      if (
+        row?.grant &&
+        (changed ||
+          JSON.stringify(before.chesly) !== JSON.stringify(settings.chesly) ||
+          row.grant.service !== settings.digest?.revision ||
+          row.grant.zone !== settings.digest.connection.zone ||
+          row.grant.revision !== settings.chesly?.revision ||
+          row.grant.target !== (await dailyTarget(settings)))
+      )
+        await setDigest(this.db, row.generation, null, () => true)
+    }
     if (this.data.settings.chesly) {
       const row = await dailyForSettings(this.db)
       if (
@@ -520,7 +541,9 @@ export class AppStore {
           await this.persistSettings(
             next,
             tasksChanged || changed,
-            next.chesly !== baseline.chesly || next.home !== baseline.home ? active : undefined,
+            next.digest !== baseline.digest || next.chesly !== baseline.chesly || next.home !== baseline.home
+              ? active
+              : undefined,
           )
         if (tasksChanged && next.googleTasks) {
           const persisted = await loadSettings(this.kv, { verifyOnly: true })

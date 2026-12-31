@@ -1509,3 +1509,6 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 ### §299 Local digest ledger
 - After upgrade from v41 verify off, no network activity. With synthetic data after UI integration, enable, interrupt after reservation, reopen and re-enable. Verify uncertain status and no second attempt that morning. Restore only after disabling and verify no imported permission or cleared local cooldown. Wipe and check old screens cannot re-enable.
+
+### §300 Digest settings storage
+- After UI integration use synthetic credentials. Replace the service, disconnect Chesly, change AI and enter private mode separately. Check automation turns off, including if interrupted after revocation. Verify stale screens cannot restore old settings, no keys or pin in exports, and offline removal works.

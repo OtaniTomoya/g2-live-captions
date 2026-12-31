@@ -1,20 +1,11 @@
 import { z } from 'zod'
 import { unsafeExcerpt } from './chesly-ask'
-import { mailRecord, type Settings } from './config'
-import { digestKey, digestTitle, digestZone, morningDay } from './digest-wire'
+import { digestBinding as binding, digestConnection, digestEndpoint as endpoint, type Settings } from './config'
+import { digestTitle, morningDay } from './digest-wire'
 import { abortable } from './llm/client'
 import { digestOrigin } from './providers'
 import { limitedBody } from './search'
 
-const endpoint = z.strictObject({ origin: mailRecord.shape.origin, apiKey: digestKey })
-const binding = z.strictObject({
-  pin: z
-    .base64()
-    .length(44)
-    .regex(/[AEIMQUYcgkosw048]=$/),
-  zone: digestZone,
-})
-export const digestConnection = endpoint.extend(binding.shape)
 const envelope = z.strictObject({ day: z.iso.date(), partial: z.boolean(), items: z.array(digestTitle).max(5) })
 const answer = z.strictObject({ state: z.enum(['accepted', 'blocked', 'expired', 'unknown']) })
 type Gate = {
