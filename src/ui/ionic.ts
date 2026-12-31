@@ -229,9 +229,9 @@ export const confirmAction: Overlays['confirm'] = async ({ header, message, conf
 
 export function ionicOverlays(getEnv: () => Env): Overlays {
   return {
-    toast(message, tone = 'medium') {
+    toast(message, tone = 'medium', position = 'top') {
       void toastController
-        .create({ message, duration: 2200, position: 'top', ...(tone === 'medium' ? {} : { color: tone }) })
+        .create({ message, duration: 2200, position, ...(tone === 'medium' ? {} : { color: tone }) })
         .then((t) => t.present())
     },
     confirm: confirmAction,

@@ -99,3 +99,20 @@ it('rechecks a changed local date on resume and suppresses rollback', async () =
   await settle(20)
   expect(notices()).toHaveLength(1)
 })
+it('keeps the deadline notice separate from simultaneous timed notices in Ionic', async () => {
+  const { ionicOverlays } = await import('../src/ui/ionic')
+  const { toastController } = await import('@ionic/core/components')
+  const h = await harness()
+  window.dispatchEvent(new Event('pagehide'))
+  const create = vi
+    .spyOn(toastController, 'create')
+    .mockImplementation(async () => ({ present: async () => {} }) as HTMLIonToastElement)
+  h.env.overlays.toast = ionicOverlays(() => h.env).toast
+  await h.db.reminders.add({ id: 'a', at: Date.now() - 1000, title: '出発' })
+  await createSuggestedTask(h.db, fields, active)
+  window.dispatchEvent(new Event('pageshow'))
+  await vi.waitFor(() => expect(create.mock.calls.length).toBeGreaterThanOrEqual(2))
+  const position = (text: string) => create.mock.calls.find(([o]) => String(o?.message).includes(text))?.[0]?.position
+  expect(position('出発')).toBe('top')
+  expect(position('今日が期限')).toBe('middle')
+})

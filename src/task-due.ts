@@ -69,7 +69,7 @@ export function watchDue(env: Env, refresh: () => void, display: (id?: string, l
         if (ok && current()) {
           warned = false
           if (channel === 'phoneDay')
-            overlays.toast('今日が期限のやることがあります。「今日」で確認してください。', 'medium')
+            overlays.toast('今日が期限のやることがあります。「今日」で確認してください。', 'medium', 'middle')
         }
       })
       .catch(() => {
