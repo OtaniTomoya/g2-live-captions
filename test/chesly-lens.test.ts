@@ -77,7 +77,7 @@ async function setup() {
   )
   const tap = () => reader.input({ kind: 'click' })
   const shows = (s: string) => vi.waitFor(() => expect(frames.at(-1)).toContain(s))
-  return { settings, exit, frames, mock, verify, tap, shows, chat, message }
+  return { settings, exit, frames, mock, verify, tap, shows, chat, message, inbox }
 }
 it('selects each level explicitly, pages locally, and never posts or shows URLs', async () => {
   const { mock, frames, tap, shows, settings } = await setup()
@@ -145,4 +145,64 @@ it('expires without a gesture', async () => {
   reader.open()
   vi.advanceTimersByTime(300000)
   expect(exit).toHaveBeenCalledOnce()
+})
+it('keeps the account suffix visible even on the widest network', async () => {
+  const { tap, shows, chat, inbox, frames } = await setup()
+  chat.network = inbox.network = 'W'.repeat(29)
+  chat.account_id = inbox.id = 'acct_WWWWWWWW'
+  reader.open()
+  tap()
+  await shows('連絡先')
+  expect(frames.at(-1)).toContain('\nWWWWWWWW\n連絡先')
+  tap()
+  await shows('取引先')
+  expect(frames.at(-1)).toContain('\nWWWWWWWW\n連絡先')
+})
+it('marks an entirely excluded chat page and keeps navigation', async () => {
+  const { tap, shows, chat, frames } = await setup()
+  chat.is_archived = true
+  reader.open()
+  tap()
+  await shows('連絡先')
+  tap()
+  await shows('次の一覧')
+  expect(frames.at(-1)).toContain('未表示あり')
+  tap()
+  await shows('表示できる項目')
+  expect(frames.at(-1)).toContain('未表示あり')
+})
+it('marks a deleted-only message page with more results', async () => {
+  const { tap, shows, message, mock, frames } = await setup()
+  message.deleted = true
+  const get = mock.getMockImplementation()!
+  mock.mockImplementation(async (url, init) =>
+    new URL(url).pathname.endsWith('/messages')
+      ? Response.json({ messages: [message], next_cursor: 'opaque' })
+      : get(url, init),
+  )
+  reader.open()
+  tap()
+  await shows('連絡先')
+  tap()
+  await shows('取引先')
+  tap()
+  await shows('表示できる項目')
+  expect(frames.at(-1)).toContain('未表示あり')
+})
+it('reports a changed chat and returns to a fresh prompt without fetching', async () => {
+  const { tap, shows, chat, mock, exit } = await setup()
+  reader.open()
+  tap()
+  await shows('連絡先')
+  tap()
+  await shows('取引先')
+  chat.name = '変更後'
+  tap()
+  await shows('変更')
+  const count = mock.mock.calls.length
+  reader.input({ kind: 'doubleClick' })
+  await shows('タップで取得')
+  expect(exit).not.toHaveBeenCalled()
+  expect(mock).toHaveBeenCalledTimes(count)
+  expect(mock.mock.calls.some(([url]) => url.includes('/messages'))).toBe(false)
 })

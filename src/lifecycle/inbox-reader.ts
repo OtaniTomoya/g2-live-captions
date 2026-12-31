@@ -19,6 +19,11 @@ type Item = { lines: string[]; open?: () => void }
 type View = { items: Item[]; at: number; back?: View; pages?: boolean }
 type Account = Extract<Discovery, { accounts: unknown }>['accounts'][number]
 type Deps = Pick<LifecycleDeps, 'db' | 'settingsCurrent' | 'getSettings'>
+class InboxChanged extends Error {}
+function fail(reason: Extract<Discovery, { error: unknown }>['error']): never {
+  if (reason === 'changed') throw new InboxChanged()
+  throw Error()
+}
 export class InboxReader {
   readonly sessionId = undefined
   private readonly job = new AbortController()
@@ -75,7 +80,11 @@ export class InboxReader {
       },
       { signal },
     )
-    this.view = {
+    this.view = this.prompt()
+    this.draw()
+  }
+  private prompt(): View {
+    return {
       at: 0,
       items: [
         this.settings.chesly && !this.settings.privateMode
@@ -86,7 +95,6 @@ export class InboxReader {
           : { lines: ['受信箱', 'スマホで接続と設定を確認'] },
       ],
     }
-    this.draw()
   }
   settingsChanged() {
     this.close()
@@ -124,9 +132,13 @@ export class InboxReader {
         items: items.length ? items : [{ lines: ['表示できる項目がありません'] }],
         ...(back && { back }),
       }
-    } catch {
+    } catch (error) {
       if (!this.current()) return this.close()
-      this.view = { at: 0, items: [{ lines: ['受信箱の取得に失敗しました', 'スマホで接続と許可を確認'] }] }
+      const lines =
+        error instanceof InboxChanged
+          ? ['受信箱または会話が変更されました', '2回で最初に戻る']
+          : ['受信箱の取得に失敗しました', 'スマホで接続と許可を確認']
+      this.view = { at: 0, items: [{ lines }], back: this.prompt() }
     } finally {
       this.busy = false
       this.draw()
@@ -141,7 +153,7 @@ export class InboxReader {
   private async accounts() {
     const linked = this.settings.chesly!
     const result = await discoverChesly({ ...this.source, token: linked.apiKey, expected: linked.owner })
-    if ('error' in result) throw Error()
+    if ('error' in result) fail(result.error)
     return result.accounts
       .filter((a) => a.status === 'connected' && queryInbox.safeParse({ id: a.id, network: a.network }).success)
       .map((a) => ({
@@ -150,12 +162,12 @@ export class InboxReader {
       }))
   }
   private identity(a: Account) {
-    return [this.label(a.network) + ' ' + this.label(a.id.slice(-8)), this.label(a.display_name)]
+    return [this.label(a.network), this.label(a.id.slice(-8)), this.label(a.display_name)]
   }
   private async chats(account: Account, cursor?: string): Promise<Item[]> {
     const inbox = { id: account.id, network: account.network }
     const result = await listCheslyChats({ ...this.source, mode: null, inbox }, cursor)
-    if ('error' in result) throw Error()
+    if ('error' in result) fail(result.error)
     const { rows, next, excluded } = result.data
     const items: Item[] = rows.map((chat) => ({
       lines: [
@@ -169,15 +181,20 @@ export class InboxReader {
     }))
     if (next)
       items.push({
-        lines: [...this.identity(account), '次の一覧を取得'],
+        lines: [...this.identity(account), ...(excluded ? ['未表示あり'] : []), '次の一覧を取得'],
         open: () => this.load(() => this.chats(account, next), true),
       })
+    if (!items.length && excluded) return this.incomplete()
     return items
+  }
+  private incomplete(): Item[] {
+    return [{ lines: ['表示できる項目がありません', '未表示あり'] }]
   }
   private async messages(inbox: Inbox, chat: Chat): Promise<Item[]> {
     const result = await listCheslyMessages({ ...this.source, mode: null, inbox }, chat)
-    if ('error' in result) throw Error()
+    if ('error' in result) fail(result.error)
     const { rows, more, excluded } = result.data
+    if (!rows.length && (more || excluded)) return this.incomplete()
     return rows.map((m) => ({
       lines: [
         this.label(chat.name),
