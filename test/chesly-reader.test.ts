@@ -426,7 +426,7 @@ it('checks raw labels and excludes only the affected participant', async () => {
   for (const name of ['\n連絡\t', '別人']) expect(matches(s, list(name), s.now)?.candidates).toEqual([])
 })
 
-import { continuing } from '../src/ui/chesly-offer'
+import { cancelOffer, continueOffer, continuing } from '../src/ui/chesly-offer'
 
 it.each(['hide', 'settings', 'delete', 'stop', 'race', 'session'])(
   'continues local meeting offer until %s',
@@ -495,5 +495,19 @@ it('offers at ten minutes only for the original event', async () => {
   await h.db.deletion.put({ scope: 'all', id: 'expire' })
   await vi.waitFor(() => expect(continuing(agenda)).toBe(false))
   expect(mock).toHaveBeenCalledTimes(5)
+  vi.restoreAllMocks()
+})
+
+it('retains only eligible labels and permits a clock tick without changing meetings', async () => {
+  const snapshot = await meeting(['連絡'])
+  const agenda = new Agenda()
+  vi.spyOn(agenda, 'generation', 'get').mockReturnValue(revision)
+  vi.spyOn(agenda, 'snapshot').mockReturnValue({ ...snapshot })
+  const { h } = await open(false, agenda)
+  const offer = (name: string) => continueOffer(h.env, agenda, [{ ...chat, name, type: 'dm' }], snapshot.events[0]!)
+  for (const name of ['李', 'a@example.invalid', '担当＠example.invalid', '担当\u200B', '連'.repeat(201)])
+    expect(offer(name)).toBe(false)
+  expect(offer('連絡')).toBe(true)
+  cancelOffer(agenda)
   vi.restoreAllMocks()
 })

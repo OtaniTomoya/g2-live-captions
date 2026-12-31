@@ -1,6 +1,6 @@
 import { liveQuery } from 'dexie'
 import { type Agenda, lensLead, phoneLead, type Snapshot, upcoming } from '../agenda'
-import { uniqueAttendee } from '../calendar'
+import { type CalendarEvent, eligibleMeetingLabel, uniqueAttendee } from '../calendar'
 import { type Chat, intactLabel } from '../chesly-messages'
 import { currentInbox } from './chesly-grant'
 import { dailyIdle } from './chesly-schedule'
@@ -16,6 +16,7 @@ export function possiblePeers(rows: Chat[], now: number) {
     (c) =>
       c.type === 'dm' &&
       c.name &&
+      eligibleMeetingLabel(c.name) &&
       intactLabel(c) &&
       c.last_message_at &&
       Date.parse(c.last_message_at) <= now &&
@@ -28,10 +29,10 @@ export function cancelOffer(agenda: Agenda) {
   stops.get(agenda)?.()
 }
 
-export function continueOffer(env: Env, agenda: Agenda, rows: Chat[], snapshot: Snapshot) {
+export function continueOffer(env: Env, agenda: Agenda, rows: Chat[], target: CalendarEvent) {
   const now = Date.now()
-  const event = nextMeeting(snapshot, now, phoneLead)
-  if (!event || agenda.snapshot() !== snapshot || !agenda.generation || continuing(agenda)) return false
+  const event = nextMeeting(agenda.snapshot(), now, phoneLead)
+  if (event !== target || !agenda.generation || continuing(agenda)) return false
   const labels = possiblePeers(rows, now).map((c) => c.name!)
   if (!labels.length) return false
   return follow(env, agenda, new WeakSet([event]), labels, now)

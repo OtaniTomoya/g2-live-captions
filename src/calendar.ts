@@ -106,16 +106,18 @@ export function protectEvents(events: readonly CalendarEvent[], sensitive: Sensi
     return entry
   })
 }
+export function eligibleMeetingLabel(label: string) {
+  return (
+    Array.from(label).length <= 200 &&
+    !/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(label) &&
+    !/@|mailto:|&(?:#|[a-z]+;)|%[0-9a-f]{2}/i.test(label.normalize('NFKC')) &&
+    (label.normalize('NFC').match(/\p{L}/gu)?.length ?? 0) >= 2
+  )
+}
 // §295 Never return attendee data to the reader.
 export function uniqueAttendee(event: CalendarEvent, label: string) {
   const key = label.trim().normalize('NFC')
-  if (
-    alteredNames.get(event)?.has(key) ||
-    blockedNotes.has(event) ||
-    /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(label) ||
-    (key.match(/\p{L}/gu)?.length ?? 0) < 2
-  )
-    return false
+  if (alteredNames.get(event)?.has(key) || blockedNotes.has(event) || !eligibleMeetingLabel(label)) return false
   return names.get(event)?.filter((name) => name.normalize('NFC') === key).length === 1
 }
 export function meetingContext(events: readonly CalendarEvent[], now: number) {

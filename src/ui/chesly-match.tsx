@@ -55,8 +55,7 @@ export function MeetingMatches({ agenda, rows, active, open, close }: Props) {
                   (await env.store.verifyChesly(env.store.get().settings, null)) &&
                   !life.signal.aborted &&
                   active() &&
-                  target === nextMeeting(agenda.snapshot(), Date.now(), phoneLead) &&
-                  continueOffer(env, agenda, rows, snapshot)
+                  continueOffer(env, agenda, rows, target)
                 ) {
                   close()
                   env.overlays.toast('次の予定まで照合します。ホーム・今日で解除できます。')
