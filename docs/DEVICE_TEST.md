@@ -1506,3 +1506,6 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 ### §298 Digest transport
 - No activation yet. In a later private build verify only the dedicated HTTPS origin receives the dedicated key. Rotate the fixed recipient, sender or zone after approval. Confirm inspection alone and no content transfer. Check 06:00 and noon by service zone. Abort during handoff and check unknown with no retry. Use synthetic fixtures.
+
+### §299 Local digest ledger
+- After upgrade from v41 verify off, no network activity. With synthetic data after UI integration, enable, interrupt after reservation, reopen and re-enable. Verify uncertain status and no second attempt that morning. Restore only after disabling and verify no imported permission or cleared local cooldown. Wipe and check old screens cannot re-enable.

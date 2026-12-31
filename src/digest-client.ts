@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { unsafeExcerpt } from './chesly-ask'
 import { mailRecord, type Settings } from './config'
-import { digestKey, digestTitle, morningDay } from './digest-wire'
+import { digestKey, digestTitle, digestZone, morningDay } from './digest-wire'
 import { abortable } from './llm/client'
 import { digestOrigin } from './providers'
 import { limitedBody } from './search'
@@ -12,18 +12,7 @@ const binding = z.strictObject({
     .base64()
     .length(44)
     .regex(/[AEIMQUYcgkosw048]=$/),
-  zone: z
-    .string()
-    .max(128)
-    .regex(/^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*$/)
-    .refine((zone) => {
-      try {
-        new Intl.DateTimeFormat('en', { timeZone: zone })
-        return true
-      } catch {
-        return false
-      }
-    }),
+  zone: digestZone,
 })
 export const digestConnection = endpoint.extend(binding.shape)
 const envelope = z.strictObject({ day: z.iso.date(), partial: z.boolean(), items: z.array(digestTitle).max(5) })

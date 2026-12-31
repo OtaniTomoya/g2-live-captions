@@ -315,3 +315,4 @@ module.
 - §296 src/ui/chesly-offer.ts owns foreground-only meeting suggestion lifetime, with Home/Today controls in src/ui/agenda.tsx. See test/chesly-reader.test.ts.
 - §297 worker/digest owner-only morning mail uses worker/mail.ts shared with §102. See test/worker/digest-mail.test.ts.
 - §298 src/digest-client.ts private service inspection and delivery. src/digest-wire.ts shares title, key and morning rules with worker/digest. See test/digest-client.test.ts.
+- §299 src/digest-ledger.ts stores local morning authorization and one reservation in Dexie v42. See test/digest-ledger.test.ts and test/backup-commit.test.ts.

@@ -438,3 +438,33 @@ it('excludes daily permission and blocks restore until revoked', async () => {
   await restore()
   expect((await target.cheslyDaily.get('current'))?.generation).not.toBe(generation)
 })
+
+it('excludes digest permission and preserves only local cooldown on restore after revoke', async () => {
+  const generation = crypto.randomUUID()
+  const row = {
+    id: 'current' as const,
+    generation,
+    grant: {
+      service: crypto.randomUUID(),
+      zone: 'UTC',
+      revision: crypto.randomUUID(),
+      target: 'a'.repeat(64),
+      accounts: [{ id: 'acct_demo', network: 'email' }],
+    },
+    last: { id: crypto.randomUUID(), cutoff: Date.now(), day: '2026-12-20', outcome: 'reserved' as const },
+  }
+  await db.cheslyDigest.put(row)
+  const snapshot = new TextDecoder().decode((await run()).bytes)
+  expect(snapshot).not.toContain(generation)
+  expect(snapshot).not.toContain(row.last.id)
+  await target.cheslyDigest.put(row)
+  await expect(restore()).rejects.toMatchObject({ reason: 'unavailable' })
+  const last = { ...row.last, id: crypto.randomUUID() }
+  await target.cheslyDigest.put({ ...row, grant: null, last })
+  await restore()
+  expect(await target.cheslyDigest.get('current')).toMatchObject({
+    generation: expect.not.stringMatching(generation),
+    grant: null,
+    last,
+  })
+})

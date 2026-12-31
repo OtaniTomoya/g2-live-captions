@@ -6,6 +6,7 @@ import { readDaily } from './chesly-daily'
 import type { Settings } from './config'
 import { readDashboard } from './dashboard-permission'
 import type { AppDB } from './db'
+import { readDigest } from './digest-ledger'
 import { BUILTIN_MODES } from './modes'
 import { readPolicy } from './retention'
 
@@ -57,6 +58,17 @@ export async function restoreDatabase(
           case 'lensPreferences':
           case 'briefPreferences':
             break
+          case 'cheslyDigest': {
+            const digest = await readDigest(db)
+            if (digest?.grant) unavailable()
+            await db.cheslyDigest.put({
+              id: 'current',
+              generation: crypto.randomUUID(),
+              grant: null,
+              last: digest?.last ?? null,
+            })
+            break
+          }
           case 'cheslyDaily': {
             const daily = await readDaily(db)
             if (daily?.grant) unavailable()

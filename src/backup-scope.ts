@@ -20,6 +20,7 @@ export const backupScope = {
   obsEpoch: 'excluded',
   googleTasksEpoch: 'excluded',
   todoistEpoch: 'excluded',
+  cheslyDigest: 'excluded',
   cheslyDaily: 'excluded',
   dashboard: 'excluded',
   caldavEpoch: 'excluded',
