@@ -14,6 +14,9 @@ export type Status = 'open' | 'done' | 'dismissed' | 'dismissedDone'
 export const statusText = { open: '未完了', done: '完了済み', dismissed: '対象外', dismissedDone: '対象外（完了済み）' }
 export type TaskRow = TaskFields & {
   id: string
+  dueNotice?: true
+  phoneDay?: string
+  lensDay?: string
   imported?: boolean
   createdAt: number
   revision: number
@@ -55,7 +58,7 @@ async function original(db: AppDB, id: number, sessionId: string) {
   const session = await db.sessions.get(sessionId)
   return session?.endedAt != null ? row : undefined
 }
-function insert(db: AppDB, fields: TaskFields, status: Status, source?: Source) {
+function insert(db: AppDB, fields: TaskFields & { dueNotice?: true }, status: Status, source?: Source) {
   return db.tasks.add({
     ...fields,
     id: crypto.randomUUID(),
@@ -72,7 +75,7 @@ export function createSuggestedTask(db: AppDB, fields: TaskFields, active: () =>
     const key = parsed.data.title.normalize('NFKC').toLowerCase()
     if (await db.tasks.filter((r) => r.status === 'open' && r.title.normalize('NFKC').toLowerCase() === key).first())
       return 'duplicate'
-    await insert(db, parsed.data, 'open')
+    await insert(db, { ...parsed.data, dueNotice: true }, 'open')
     return 'saved'
   })
 }

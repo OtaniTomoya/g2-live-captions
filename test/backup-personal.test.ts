@@ -124,3 +124,8 @@ it('round trips title-only cards without relaxing validation for notes or blank-
     ).toThrow()
   }
 })
+it('excludes device-local task notice state', () => {
+  const local: TaskRow = { ...task, dueNotice: true, phoneDay: '2028-02-29', lensDay: '2028-02-29' }
+  const result = projectPersonal(sessions, sessionsData, [local], [note], [card], settings)
+  expect(result.tasks).toEqual(data.tasks)
+})
