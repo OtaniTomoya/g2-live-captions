@@ -308,3 +308,4 @@ module.
 - §§288–289 src/chesly-suggestions.ts validates quoted evidence and dates. src/ui/chesly-suggestions.tsx reviews candidates and adds individual local tasks via src/tasks.ts. See test/chesly-{suggestions,request,reader}.test.ts.
 - §290 src/chesly-daily.ts provides the Dexie v40 daily consent and atomic task receipt. No runner yet. Tests in test/chesly-daily.test.ts and test/backup-commit.test.ts.
 - §291 src/chesly-run.ts runs bounded direct-thread processing under §290. test/chesly-run.test.ts covers grant checks, interruption, caps and revalidation. No scheduler yet.
+- §292 src/ui/chesly-settings.tsx and chesly-schedule.ts connect daily permission to the foreground runner. src/ui/store.ts invalidates consent on provider changes. See test/chesly-schedule.test.ts.

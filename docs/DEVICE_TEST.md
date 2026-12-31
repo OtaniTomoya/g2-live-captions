@@ -1478,3 +1478,8 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 ### §291 Daily extraction
 
 - Once scheduling is connected, use synthetic direct threads in two approved inboxes and an unapproved inbox. Check caps, separate AI requests, no groups, bounded history and no receipts sent to peers. Edit or cancel the request during extraction. Confirm no task is added on changed context, failed reads or interrupted access. Check partial coverage, daily usage and same-day restart.
+
+### §292 Daily permission and lifecycle
+
+- Check default off, explicit account fetch, disabled disconnected accounts, 1–5 selection, identity or label change between checks, destination and billing notice. Leave the page or wait five minutes and confirm the selection disappears.
+- Verify no calls in a session or translation. Approve with synthetic direct messages, check immediate run, midnight rollover, same-day resume, background cancellation and interruption status. Disconnect offline or change the AI model and confirm old consent cannot restart. Confirm no external task or reply is sent.

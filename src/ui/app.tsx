@@ -13,6 +13,7 @@ import {
 import { eraseMail } from '../reminder-mail'
 import { watchReminders } from '../reminders'
 import { useChatExpiry } from './chat-history'
+import { watchDaily } from './chesly-schedule'
 import type { AppController } from './controller'
 import {
   type Env,
@@ -146,6 +147,7 @@ function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDep
   const env = useEnv()
   useLayoutEffect(() => env.agenda?.bind(env), [env])
   useLayoutEffect(() => watchReminders(env), [env])
+  useLayoutEffect(() => watchDaily(env), [env])
   useLayoutEffect(
     () =>
       env.store.observeDashboard(

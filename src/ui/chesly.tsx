@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { type Discovery, discoverChesly } from '../chesly'
 import type { Settings } from '../config'
+import { DailySettings } from './chesly-settings'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import { useExport } from './use-export'
@@ -40,6 +41,7 @@ export function CheslyPage() {
               {saved ? '接続を再確認' : '接続を設定'}
             </ion-button>
           )}
+          <DailySettings settings={settings} />
           {saved && (
             <ion-button color="danger" fill="clear" expand="block" onClick={() => open({ settings, unlink: true })}>
               連携を解除

@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { agentIssue } from '../agent'
 import { restoreDatabase } from '../backup-commit'
+import { readDaily, setDaily } from '../chesly-daily'
+import { dailyTarget } from '../chesly-run'
 import {
   agentRecord,
   caldavKeyConflict,
@@ -364,6 +366,14 @@ export class AppStore {
     // token or erase a newer connection when it writes an unrelated preference.
     if (!checked && !samePersonal(await loadSettings(this.kv, { verifyOnly: true }), this.data.settings))
       throw new ExpiredScreen()
+    if (this.data.settings.chesly) {
+      const row = await readDaily(this.db)
+      if (
+        row?.grant &&
+        (row.grant.revision !== settings.chesly?.revision || row.grant.target !== (await dailyTarget(settings)))
+      )
+        await setDaily(this.db, row.generation, null, () => true)
+    }
     await saveSettings(this.kv, settings, active)
     this.startupOverrides = {}
   }
@@ -873,6 +883,23 @@ export class AppStore {
           }),
         ),
       get: () => this.get(),
+      approveDaily: (
+        settings: Settings,
+        expected: string | undefined,
+        grant: NonNullable<import('../chesly-daily').DailyLedger['grant']>,
+        current: () => boolean,
+      ) =>
+        this.queueSettings(async () => {
+          const valid = () => active() && current() && this.data.settings === settings && !this.data.pendingAI
+          if (
+            !valid() ||
+            grant.revision !== settings.chesly?.revision ||
+            grant.target !== (await dailyTarget(settings)) ||
+            !(await this.connectionCurrent(settings))
+          )
+            throw new ExpiredScreen()
+          await setDaily(this.db, expected, grant, valid)
+        }),
       verifyChesly: async (settings: Settings, live: InboxSession | null) => {
         if (!active() || settings.privateMode || !settings.chesly || !(await this.connectionCurrent(settings)))
           return false
