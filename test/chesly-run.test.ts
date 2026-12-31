@@ -2,7 +2,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { readDaily, setDaily } from '../src/chesly-daily'
-import { dailyTarget, runDaily } from '../src/chesly-run'
+import { dailyTarget, runDaily, runDigest } from '../src/chesly-run'
 import { AppDB } from '../src/db'
 import type { ChatReply, ChatRequest } from '../src/phone-chat'
 import { configured } from './helpers/ui'
@@ -177,4 +177,115 @@ it('orders the full fractional seconds and accepts equivalent precision', async 
   ask.mockResolvedValue({ turn: { question: '候補', answer: { text: '0件' } }, suggestions: [] })
   expect(await runDaily(job)).toMatchObject({ outcome: 'completed', added: 0 })
   expect(ask.mock.calls[0]?.[0].inbox?.excerpts[0]?.text).toBe('もう不要です')
+})
+
+import { readDigest, setDigest } from '../src/digest-ledger'
+import { DIGEST_WORKERS } from '../src/providers'
+
+const origin = 'https://digest.invalid'
+const workers = DIGEST_WORKERS as Set<string>
+afterEach(() => {
+  workers.delete(origin)
+})
+async function morning() {
+  const ctx = await fixture()
+  const now = Date.UTC(2026, 11, 25, 8)
+  vi.mocked(Date.now).mockReturnValue(now)
+  ctx.chats[0]!.last_message_at = ctx.messages[0]!.sent_at = new Date(now - 5000).toISOString()
+  workers.add(origin)
+  vi.stubGlobal('origin', 'https://app.invalid')
+  const binding = { pin: btoa('a'.repeat(32)), zone: 'UTC' }
+  const digest = { revision: crypto.randomUUID(), connection: { ...binding, origin, apiKey: 'g2dg_' + 'A'.repeat(43) } }
+  const grant = {
+    service: digest.revision,
+    zone: binding.zone,
+    revision,
+    target: (await dailyTarget(settings))!,
+    accounts: [inbox],
+  }
+  const row = await setDigest(db, undefined, grant, () => true)
+  const job = { ...ctx.job, generation: row.generation, settings: { ...settings, digest } }
+  const posts: URLSearchParams[] = []
+  const send = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url !== origin + '/digest') return ctx.fetch(url)
+    const body = init?.body as URLSearchParams
+    posts.push(body)
+    return Response.json(body.get('action') === 'inspect' ? binding : { state: 'accepted' })
+  })
+  vi.stubGlobal('fetch', send)
+  return { ...ctx, job, posts, send, binding }
+}
+it('delivers only action titles and verified dates once without writing tasks', async () => {
+  const { job, posts, ask, messages } = await morning()
+  messages[0]!.text = '2026-12-26 に提出してください'
+  ask.mockResolvedValue({
+    turn: { question: '候補', answer: { text: '1件' } },
+    suggestions: [{ kind: 'request', source: 1, title: '提出', due: '2026-12-26', quote: messages[0]!.text }],
+  })
+  expect(await runDigest(job)).toBe('accepted')
+  expect(await runDigest(job)).toBeUndefined()
+  expect(posts.map((p) => p.get('action'))).toEqual(['inspect', 'deliver'])
+  expect(posts[1]?.get('items')).toBe(JSON.stringify(['期限 2026-12-26　提出']))
+  expect(posts[1]?.get('partial')).toBe('no')
+  expect(await db.tasks.count()).toBe(0)
+  expect((await readDaily(db))?.last).toBeNull()
+  expect((await readDigest(db))?.last?.outcome).toBe('accepted')
+  expect(JSON.stringify(await readDigest(db))).not.toContain('提出')
+})
+it.each(['origin', 'service', 'zone', 'target', 'private', 'permission', 'idle', 'time'])(
+  'does not reserve or fetch for invalid %s',
+  async (kind) => {
+    const { job, send } = await morning()
+    if (kind === 'origin') workers.delete(origin)
+    if (kind === 'service') job.settings.digest.revision = crypto.randomUUID()
+    if (kind === 'zone') job.settings.digest.connection.zone = 'Europe/London'
+    if (kind === 'target') job.settings.llmProviders = job.settings.llmProviders.map((p) => ({ ...p, model: 'new' }))
+    if (kind === 'private') job.settings.privateMode = true
+    if (kind === 'permission') job.verify = async () => false
+    if (kind === 'idle') job.current = () => false
+    if (kind === 'time') vi.mocked(Date.now).mockReturnValue(Date.UTC(2026, 11, 25, 12))
+    expect(await runDigest(job)).toBeUndefined()
+    expect(send).not.toHaveBeenCalled()
+    expect((await readDigest(db))?.last).toBeNull()
+  },
+)
+it.each(['empty', 'oversized'])('distinguishes %s on delivery', async (kind) => {
+  const { job, posts, chats, ask } = await morning()
+  if (kind === 'empty') chats.length = 0
+  else
+    ask.mockResolvedValue({
+      turn: { question: '候補', answer: { text: '1件' } },
+      suggestions: [{ kind: 'request', source: 1, title: 'あ'.repeat(81), quote: message.text, due: null }],
+    })
+  expect(await runDigest(job)).toBe('accepted')
+  expect(posts[1]?.get('items')).toBe('[]')
+  expect(posts[1]?.get('partial')).toBe(kind === 'empty' ? 'no' : 'yes')
+})
+it.each(['edited', 'revoked', 'cancel', 'failed'])('withholds digest on %s', async (kind) => {
+  const { job, posts, messages, ask, signal } = await morning()
+  const original = ask.getMockImplementation()!
+  ask.mockImplementation(async (request) => {
+    if (kind === 'edited') messages[0]!.edited = true
+    if (kind === 'revoked') await setDigest(db, job.generation, null, () => true)
+    if (kind === 'cancel') signal.abort()
+    if (kind === 'failed') throw Error()
+    return original(request)
+  })
+  if (kind === 'revoked' || kind === 'cancel') await expect(runDigest(job)).rejects.toThrow()
+  else expect(await runDigest(job)).toBe('skipped')
+  expect(posts).toHaveLength(0)
+  expect(await runDigest(job)).toBeUndefined()
+})
+it('records uncertain delivery without retry', async () => {
+  const { job, send, posts } = await morning()
+  const impl = send.getMockImplementation()!
+  send.mockImplementation(async (url, init) => {
+    const response = await impl(url, init)
+    if (posts.length === 2) throw Error()
+    return response
+  })
+  expect(await runDigest(job)).toBe('unknown')
+  expect((await readDigest(db))?.last?.outcome).toBe('unknown')
+  expect(await runDigest(job)).toBeUndefined()
+  expect(posts).toHaveLength(2)
 })

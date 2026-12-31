@@ -1512,3 +1512,6 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 ### §300 Digest settings storage
 - After UI integration use synthetic credentials. Replace the service, disconnect Chesly, change AI and enter private mode separately. Check automation turns off, including if interrupted after revocation. Verify stale screens cannot restore old settings, no keys or pin in exports, and offline removal works.
+
+### §301 Morning digest run
+- After scheduling is integrated, use a dedicated test mailbox and synthetic conversations. Verify due date, partial and empty coverage, no task creation. Interrupt collection, edit the source or revoke before handoff. Confirm no delivery. Interrupt after handoff and verify no second attempt.
