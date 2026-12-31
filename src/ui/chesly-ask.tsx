@@ -4,6 +4,7 @@ import { type Excerpts, type InboxMessage, projectMessages, unchangedMessages, u
 import type { Chat } from '../chesly-messages'
 import { type Suggestion, taskQuestion } from '../chesly-suggestions'
 import { llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
+import { ReplyEditor } from './chesly-reply'
 import { Suggestions } from './chesly-suggestions'
 import { evChecked, evValue, Hint, WarnCard } from './common'
 import { EditorVoice } from './dictation'
@@ -26,6 +27,7 @@ export function ThreadAsk({ rows, chat, source }: Props) {
   const { settings } = source
   const [life] = useState(() => new AbortController())
   useLayoutEffect(() => () => life.abort(), [life])
+  const [reply, chooseReply] = useState<InboxMessage>()
   const [editing, edit] = useState(false)
   const [taskMode, chooseTasks] = useState(false)
   const [suggestions, offer] = useState<{ items: Suggestion[]; unchanged: () => Promise<boolean> }>()
@@ -126,6 +128,7 @@ export function ThreadAsk({ rows, chat, source }: Props) {
       write('')
     }
   }
+  if (reply) return <ReplyEditor source={source} chat={chat} original={reply} cancel={() => chooseReply(undefined)} />
   if (suggestions) return <Suggestions {...suggestions} current={current} settings={settings} close={reset} />
   if (review)
     return (
@@ -183,6 +186,23 @@ export function ThreadAsk({ rows, chat, source }: Props) {
             <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>
             {m.truncated && <p>一部省略</p>}
           </ion-label>
+          {!editing &&
+            settings.chesly?.owner.scope === 'full' &&
+            chat.type === 'dm' &&
+            chat.network.toLowerCase() !== 'email' &&
+            !m.sender.is_me &&
+            !m.truncated && (
+              <ion-button
+                slot="end"
+                fill="outline"
+                onClick={() => {
+                  reset()
+                  chooseReply(m)
+                }}
+              >
+                返信を書く
+              </ion-button>
+            )}
           {editing && (
             <ion-checkbox
               slot="end"
