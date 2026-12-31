@@ -21,11 +21,12 @@ const ledger = z.strictObject({
 export type DigestLedger = z.infer<typeof ledger>
 type Active = () => boolean
 const hour = 3600000
-function check(ok: boolean): asserts ok {
+function check(ok: unknown): asserts ok {
   if (!ok) throw Error('digest unavailable')
 }
+const rows = z.array(ledger).max(1)
 export async function readDigest(db: AppDB) {
-  return ledger.optional().parse(await db.cheslyDigest.get('current'))
+  return rows.parse(await db.cheslyDigest.limit(2).toArray())[0]
 }
 async function save(db: AppDB, row: DigestLedger, active: Active) {
   check(!(await db.deletion.count()) && active())
@@ -43,8 +44,8 @@ export function setDigest(db: AppDB, expected: string | undefined, input: Digest
 }
 export function resetMalformedDigest(db: AppDB, active: Active) {
   return db.transaction('rw', db.cheslyDigest, db.deletion, async () => {
-    const raw = await db.cheslyDigest.get('current')
-    check(raw !== undefined && !ledger.safeParse(raw).success)
+    check(!rows.safeParse(await db.cheslyDigest.limit(2).toArray()).success)
+    await db.cheslyDigest.clear()
     const cutoff = Date.now()
     const last = receipt.parse({
       id: crypto.randomUUID(),

@@ -916,6 +916,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
   await db.transaction('rw', db.tables, async () => {
     // A stale retry cannot remove data added after another attempt finished.
     if ((await db.deletion.get('all'))?.id !== id) throw new Error('deletion changed')
+    await db.cheslyDigest.clear()
     await Promise.all([
       db.deletion.clear(),
       db.sessions.clear(),
