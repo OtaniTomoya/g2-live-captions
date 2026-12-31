@@ -1542,3 +1542,6 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 ### §309 All-member confirmation
 - Consenting test group only. Check both acknowledgements reset on edit, group name, ID, count, warning, blocked send on member change or missing count and single POST on approval. No email send even for a group thread.
 - Check the full consent text at narrow width and with enlarged fonts. Reject messages carrying email headers even with a contradictory network.
+
+### §310 Idle inbox
+- Enable the optional idle inbox tool on a test account. Check explicit acquisition, rapid taps, same-name chats, page transitions, long Japanese messages, unsupported glyphs, URL omission, disconnect, background and five-minute expiry. Verify return to tools without stale content or microphone activation.

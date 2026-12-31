@@ -157,6 +157,7 @@ import { AgentReader, agentPages, printableAnswer } from './agent-reader'
 import { AskTile, safeRingText } from './ask-tile'
 import { type AudienceAction, AudienceReader, type AudienceView, type AudienceViewer } from './audience-reader'
 import { IdleHub } from './hub'
+import { InboxReader } from './inbox-reader'
 import { LensDriver, type LensSession } from './lens'
 import { Presentation, unavailable } from './presentation'
 import { PresentationPreview } from './presentation-preview'
@@ -488,7 +489,15 @@ export class LifecycleController implements AppController {
   private suspension = 0
   private away = false
   private askTile: AskTile | null = null
-  private reader: VaultReader | AgentReader | AudienceReader | SlideReader | LensReader | ScriptReader | null = null
+  private reader:
+    | InboxReader
+    | VaultReader
+    | AgentReader
+    | AudienceReader
+    | SlideReader
+    | LensReader
+    | ScriptReader
+    | null = null
   private pendingSelections = 0
   private tapGuard: { until: number; source: 'reader' | 'wake' } | null = null
   private readonly lens: LensDriver
@@ -4097,6 +4106,7 @@ export class LifecycleController implements AppController {
         if (this.run) this.changed()
         this.interruptMemory()
         if (
+          this.reader instanceof InboxReader ||
           this.reader instanceof VaultReader ||
           this.reader instanceof AudienceReader ||
           this.reader instanceof SlideReader
@@ -4237,19 +4247,26 @@ export class LifecycleController implements AppController {
           if (!this.showScript()) this.showBriefStatus('settings', READER.busy)
           return
         }
-        if (action === 'vault') {
+        if (action === 'vault' || action === 'inbox') {
           if (this.hubBackground || globalThis.document?.hidden || !this.canRead()) {
             this.showBriefStatus('settings', READER.busy)
             return
           }
           this.hub.leave()
           this.leaveVoice()
-          this.reader = new VaultReader(
-            this.d.db,
-            this.d.getSettings(),
-            (f) => this.renderer.show(f),
-            () => this.closeReader(),
-          )
+          this.reader =
+            action === 'inbox'
+              ? new InboxReader(
+                  this.d,
+                  (f) => this.renderer.show(f),
+                  () => this.closeReader(),
+                )
+              : new VaultReader(
+                  this.d.db,
+                  this.d.getSettings(),
+                  (f) => this.renderer.show(f),
+                  () => this.closeReader(),
+                )
           this.reader.open()
           this.changed()
           return

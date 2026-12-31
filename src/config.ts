@@ -279,9 +279,10 @@ export const hubTools = [
   'ask',
   'calendar',
   'vault',
+  'inbox',
 ] as const
 export type HubTool = (typeof hubTools)[number]
-const defaultHubTools: HubTool[] = hubTools.filter((id) => id !== 'vault')
+const defaultHubTools: HubTool[] = hubTools.filter((id) => id !== 'vault' && id !== 'inbox')
 const hubSchema = z.object({
   briefs: z.boolean().catch(false),
   style: z.enum(['modes', 'text', 'cards', 'plain']).catch('modes'),

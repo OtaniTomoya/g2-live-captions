@@ -326,3 +326,4 @@ module.
 - §307 src/ui/chesly-reply.tsx handles explicit DM confirmation with EditorVoice. See test/chesly-reader.test.ts.
 - §308 src/ui/chesly-draft.tsx local group/email drafts. Test in test/chesly-reader.test.ts.
 - §309 Group replies reuse src/chesly-reply.ts and src/ui/chesly-reply.tsx with final membership count check in src/chesly.ts.
+- §310 src/lifecycle/inbox-reader.ts is an idle, read-only lens tool. Tests in test/chesly-lens.test.ts and test/lifecycle-controller.test.ts.
