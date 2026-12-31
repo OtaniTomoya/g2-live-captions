@@ -144,3 +144,30 @@ export function finishDaily(
     },
   )
 }
+
+// Only repair invalid data, never a failed IndexedDB read. An unknown attempt
+// consumes today so a fresh approval cannot replay an interrupted run.
+export function dailyForSettings(db: AppDB) {
+  return db.transaction('rw', db.cheslyDaily, async () => {
+    const parsed = ledger.optional().safeParse(await db.cheslyDaily.get('current'))
+    if (parsed.success) return parsed.data
+    const cutoff = Date.now()
+    const generation = crypto.randomUUID()
+    const off = ledger.parse({
+      id: 'current',
+      generation,
+      grant: null,
+      last: {
+        generation,
+        id: crypto.randomUUID(),
+        day: localDay(cutoff),
+        cutoff,
+        since: Math.max(0, cutoff - 86400000),
+        outcome: 'unknown',
+        added: 0,
+      },
+    })
+    await db.cheslyDaily.put(off)
+    return off
+  })
+}
