@@ -42,6 +42,18 @@ export function replyTarget(source: Source, chat: Chat, original: InboxMessage) 
   )
 }
 
+export function validReplyText(text: string, settings: Source['settings']) {
+  return !(
+    !text.trim() ||
+    text !== text.trim() ||
+    text.length > 1000 ||
+    /[\p{Cs}\p{Bidi_Control}]/u.test(text) ||
+    /[\p{Cc}\p{Cf}]/u.test(text.replace(/[\n\u200D]/gu, '')) ||
+    !visible(text) ||
+    unsafeExcerpt(text, settings)
+  )
+}
+
 export function prepareReply(source: Source, chat: Chat, original: InboxMessage, text: string) {
   const { settings, signal } = source
   const linked = settings.chesly
@@ -52,13 +64,7 @@ export function prepareReply(source: Source, chat: Chat, original: InboxMessage,
     signal.aborted ||
     !source.current() ||
     !replyTarget(source, chat, original) ||
-    !text.trim() ||
-    text !== text.trim() ||
-    text.length > 1000 ||
-    /[\p{Cs}\p{Bidi_Control}]/u.test(text) ||
-    /[\p{Cc}\p{Cf}]/u.test(text.replace(/[\n\u200D]/gu, '')) ||
-    !visible(text) ||
-    unsafeExcerpt(text, settings)
+    !validReplyText(text, settings)
   )
     return null
   const target = Object.freeze({ ...chat })
