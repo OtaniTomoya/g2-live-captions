@@ -6,6 +6,7 @@ import { type Suggestion, taskQuestion } from '../chesly-suggestions'
 import { llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
 import { Suggestions } from './chesly-suggestions'
 import { evChecked, evValue, Hint, WarnCard } from './common'
+import { EditorVoice } from './dictation'
 import { useData, useEnv } from './env'
 
 const meetingQuestion =
@@ -29,6 +30,12 @@ export function ThreadAsk({ rows, chat, source }: Props) {
   const [taskMode, chooseTasks] = useState(false)
   const [suggestions, offer] = useState<{ items: Suggestion[]; unchanged: () => Promise<boolean> }>()
   const [ids, select] = useState<string[]>([])
+  const [held, hold] = useState(false)
+  const voice = useRef(false)
+  const listening = (value: boolean) => {
+    voice.current = value
+    hold(value)
+  }
   const [draft, write] = useState('')
   const [review, confirm] = useState<Approval>()
   const [busy, wait] = useState(false)
@@ -180,9 +187,10 @@ export function ThreadAsk({ rows, chat, source }: Props) {
             <ion-checkbox
               slot="end"
               aria-label={String(i + 1) + '件目を選択'}
+              disabled={held}
               checked={ids.includes(m.id)}
               onionChange={(e: Event) => {
-                if (!current() || running.current) return
+                if (!current() || running.current || voice.current) return
                 const checked = evChecked(e)
                 select((prev) => [...prev.filter((id) => id !== m.id), ...(checked ? [m.id] : [])])
               }}
@@ -210,17 +218,34 @@ export function ThreadAsk({ rows, chat, source }: Props) {
                   label="本文への質問"
                   labelPlacement="stacked"
                   autoGrow
+                  disabled={held}
                   value={draft}
-                  onionInput={(e: Event) => write(evValue(e))}
+                  onionInput={(e: Event) => {
+                    if (!voice.current) write(evValue(e))
+                  }}
                 />
               </ion-item>
             )}
-            {issue && <Hint>{issue}</Hint>}
+            {!taskMode && (
+              <EditorVoice
+                field="inbox"
+                disabled={!ready || !excerpts || !selected.length}
+                listening={listening}
+                useText={(text) => {
+                  if (current()) write(text)
+                }}
+              />
+            )}
+            {held ? (
+              <Hint>音声入力を終え、反映するか破棄してから送信内容を確認してください。</Hint>
+            ) : (
+              issue && <Hint>{issue}</Hint>
+            )}
             <ion-button
               expand="block"
-              disabled={!!issue}
+              disabled={held || !!issue}
               onClick={() => {
-                if (!issue && excerpts && current())
+                if (!voice.current && !issue && excerpts && current())
                   confirm({
                     selected,
                     excerpts,

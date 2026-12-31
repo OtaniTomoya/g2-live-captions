@@ -1519,3 +1519,6 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 ### §302 Foreground digest settings
 - On a private test build verify masked key, matching preview, owner confirmation and distinct mailbox selection. Verify no delivery before final permission. Change service configuration during approval, hide the page and test expiration.
 - Enable daily tasks and mail together. Check serialization and results on foreground entry, translation stop, 06:00 and noon. Verify no retry after interruption, offline stop and removal even without a configured origin. Verify no real user data or recipient in tests.
+
+### §303 Dictated inbox question
+- With synthetic messages try an idle phone and both live mic choices. Confirm no capture before excerpt selection, live gap and return to captions, preview, discard, correction and separate explicit send. Hide or revoke during capture and check no late result, retained audio, automatic AI call or reply.
