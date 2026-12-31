@@ -267,3 +267,81 @@ it.each(['send', 'changed', 'cancel', 'hidden', 'revoked', 'pending', 'double', 
     }
   },
 )
+
+it.each(['save', 'double', 'duplicate', 'changed', 'partial', 'dismiss', 'edit', 'pending'])(
+  'adds one reviewed task %s',
+  async (kind) => {
+    const { h, mock } = await open(true)
+    const original = mock.getMockImplementation()!
+    let text = 'お願いします'
+    mock.mockImplementation((url) =>
+      url.includes('/messages?')
+        ? Promise.resolve(
+            Response.json({ messages: [{ ...message, text, truncated: kind === 'partial' }], next_cursor: null }),
+          )
+        : original(url),
+    )
+    const ask = vi.fn<NonNullable<typeof h.env.controller.askPhone>>().mockResolvedValue({
+      turn: { question: 'やること', answer: { text: '候補1件' } },
+      suggestions: [{ title: '資料を送る', kind: 'request', source: 1, quote: text, due: null }],
+    })
+    h.env.controller.askPhone = ask
+    await click($('ion-item[button]'))
+    await vi.waitFor(() => expect(top().textContent).toContain(text))
+    await click(byText('やることの候補を探す', 'ion-button'))
+    await ion($('ion-checkbox'), 'ionChange', { checked: true })
+    if (kind === 'partial') {
+      expect(top().textContent).toContain('省略のない')
+      expect(ask).not.toHaveBeenCalled()
+      return
+    }
+    await click(byText('送信内容を確認', 'ion-button'))
+    expect(ask).not.toHaveBeenCalled()
+    await click(byText('この内容で候補を抽出', 'ion-button'))
+    await vi.waitFor(() => expect(top().textContent).toContain('このやることを追加'))
+    expect(ask.mock.calls[0]![0].inbox?.tasks).toBe('email')
+    expect(await h.db.tasks.count()).toBe(0)
+    if (kind === 'dismiss') {
+      await click(byText('候補を閉じる', 'ion-button'))
+      expect(await h.db.tasks.count()).toBe(0)
+      return
+    }
+    if (kind === 'duplicate')
+      await h.db.tasks.add({
+        id: crypto.randomUUID(),
+        createdAt: Date.now(),
+        status: 'open',
+        title: '資料を送る',
+        due: null,
+        category: '個人',
+        urgent: false,
+        revision: 1,
+      })
+    if (kind === 'edit') await input($('ion-input[label="やること"]'), '資料の準備')
+    if (kind === 'changed') text = '取消'
+    const btn = byText('このやることを追加', 'ion-button')
+    if (kind === 'pending') {
+      const state = h.env.store.get()
+      const read = vi.spyOn(h.env.store, 'get').mockReturnValue({ ...state, pendingAI: true })
+      try {
+        await click(btn)
+        expect(top().textContent).toContain('追加を中止')
+        expect(await h.db.tasks.count()).toBe(0)
+      } finally {
+        read.mockRestore()
+      }
+      return
+    }
+    if (kind === 'double') await Promise.all([click(btn), click(btn)])
+    else await click(btn)
+    await vi.waitFor(() =>
+      expect(top().textContent).toContain(
+        kind === 'changed' ? '追加を中止' : kind === 'duplicate' ? '同じ件名' : '追加済み',
+      ),
+    )
+    const rows = await h.db.tasks.toArray()
+    expect(rows).toHaveLength(kind === 'changed' ? 0 : 1)
+    if (rows.length) expect(rows[0]?.title).toBe(kind === 'edit' ? '資料の準備' : '資料を送る')
+    expect(JSON.stringify(rows)).not.toContain('お願いします')
+  },
+)

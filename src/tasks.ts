@@ -31,7 +31,11 @@ const transitions: Record<Status, Partial<Record<Operation, Status>>> = {
 }
 export class TaskExpired extends Error {}
 export type Result = 'expired' | 'changed' | 'invalid' | 'saved'
-function write(db: AppDB, active: () => boolean, run: () => Promise<Result>): Promise<Result> {
+function write<T extends string = never>(
+  db: AppDB,
+  active: () => boolean,
+  run: () => Promise<Result | T>,
+): Promise<Result | T> {
   return db.transaction(
     'rw',
     [db.taskLinks, db.tasks, db.minutes, db.sessions, db.deletion, db.retention],
@@ -59,6 +63,17 @@ function insert(db: AppDB, fields: TaskFields, status: Status, source?: Source) 
     status,
     revision: 1,
     ...(source ? { sessionId: source.sessionId, minuteId: source.minuteId } : {}),
+  })
+}
+export function createSuggestedTask(db: AppDB, fields: TaskFields, active: () => boolean) {
+  return write<'duplicate'>(db, active, async () => {
+    const parsed = taskFields.safeParse(fields)
+    if (!parsed.success) return 'invalid'
+    const key = parsed.data.title.normalize('NFKC').toLowerCase()
+    if (await db.tasks.filter((r) => r.status === 'open' && r.title.normalize('NFKC').toLowerCase() === key).first())
+      return 'duplicate'
+    await insert(db, parsed.data, 'open')
+    return 'saved'
   })
 }
 export function createTask(db: AppDB, fields: TaskFields, active: () => boolean) {

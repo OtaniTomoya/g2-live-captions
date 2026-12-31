@@ -2,11 +2,19 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { listCheslyMessages } from '../chesly'
 import { type Excerpts, type InboxMessage, projectMessages, unchangedMessages, unsafeExcerpt } from '../chesly-ask'
 import type { Chat } from '../chesly-messages'
+import { type Suggestion, taskQuestion } from '../chesly-suggestions'
 import { llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
+import { Suggestions } from './chesly-suggestions'
 import { evChecked, evValue, Hint, WarnCard } from './common'
 import { useData, useEnv } from './env'
 
-type Approval = { question: string; excerpts: Excerpts; selected: InboxMessage[]; target: string }
+type Approval = {
+  tasks?: 'email' | 'messages'
+  question: string
+  excerpts: Excerpts
+  selected: InboxMessage[]
+  target: string
+}
 type Props = { rows: InboxMessage[]; chat: Chat; source: Parameters<typeof listCheslyMessages>[0] }
 export function ThreadAsk({ rows, chat, source }: Props) {
   const { controller, store } = useEnv()
@@ -15,6 +23,8 @@ export function ThreadAsk({ rows, chat, source }: Props) {
   const [life] = useState(() => new AbortController())
   useLayoutEffect(() => () => life.abort(), [life])
   const [editing, edit] = useState(false)
+  const [taskMode, chooseTasks] = useState(false)
+  const [suggestions, offer] = useState<{ items: Suggestion[]; unchanged: () => Promise<boolean> }>()
   const [ids, select] = useState<string[]>([])
   const [draft, write] = useState('')
   const [review, confirm] = useState<Approval>()
@@ -34,19 +44,21 @@ export function ThreadAsk({ rows, chat, source }: Props) {
     !unsafeModelLabel(target, settings)
   const selected = rows.filter((m) => ids.includes(m.id))
   const excerpts = projectMessages(selected, settings)
-  const question = draft.trim()
+  const question = taskMode ? taskQuestion : draft.trim()
   const current = () => source.current() && !life.signal.aborted && !store.get().pendingAI
   const issue = !ready
     ? '会話サポートとクイック操作のAI設定を確認してください。'
     : !selected.length
       ? '質問に使う本文を選んでください。'
-      : !excerpts
-        ? '10件・合計6,000文字以内にしてください。認証情報を含む本文は使えません。'
-        : !question || question.length > 2000
-          ? '質問は1〜2,000文字で入力してください。'
-          : unsafeExcerpt(question, settings)
-            ? '認証情報を含む質問は送れません。'
-            : ''
+      : taskMode && selected.some((m) => m.truncated)
+        ? '省略のない本文だけを選んでください。'
+        : !excerpts
+          ? '10件・合計6,000文字以内にしてください。認証情報を含む本文は使えません。'
+          : !question || question.length > 2000
+            ? '質問は1〜2,000文字で入力してください。'
+            : unsafeExcerpt(question, settings)
+              ? '認証情報を含む質問は送れません。'
+              : ''
   const reset = () => {
     confirm(undefined)
     select([])
@@ -54,6 +66,8 @@ export function ThreadAsk({ rows, chat, source }: Props) {
     write('')
     say('')
     show('')
+    chooseTasks(false)
+    offer(undefined)
   }
   async function send() {
     if (!review || running.current || !current() || !ready || review.target !== target || !controller.askPhone) return
@@ -72,13 +86,22 @@ export function ThreadAsk({ rows, chat, source }: Props) {
         return
       }
       const response = await controller.askPhone(
-        { settings, question: review.question, previous: [], inbox: { excerpts: review.excerpts, verify } },
+        {
+          settings,
+          question: review.question,
+          previous: [],
+          inbox: { excerpts: review.excerpts, verify, ...(review.tasks && { tasks: review.tasks }) },
+        },
         signal,
       )
       if (!(await verify())) return say('許可が変わったため回答を表示できません。')
       if ('message' in response) return say(response.message)
       if (!(await unchanged()))
         return say('接続または本文を再確認できず回答を表示できません。AIへの送信は完了しています。')
+      if (review.tasks) {
+        if (!response.suggestions) return say('候補を取得できませんでした。')
+        return offer({ items: response.suggestions, unchanged })
+      }
       const text = response.turn.answer.text
       if (!text.trim() || unsafeExcerpt(text, settings)) return say('回答を表示できませんでした。')
       show(text)
@@ -93,6 +116,7 @@ export function ThreadAsk({ rows, chat, source }: Props) {
       write('')
     }
   }
+  if (suggestions) return <Suggestions {...suggestions} current={current} settings={settings} close={reset} />
   if (review)
     return (
       <>
@@ -113,14 +137,20 @@ export function ThreadAsk({ rows, chat, source }: Props) {
             </ion-label>
           </ion-item>
         ))}
-        <Hint>質問</Hint>
+        <Hint>
+          {review.tasks
+            ? (review.tasks === 'email'
+                ? '本人の約束・依頼・メール期限を抽出します。'
+                : '本人の約束・依頼を抽出します。') + '自動保存しません。'
+            : '質問'}
+        </Hint>
         <ion-item>
           <ion-label class="ion-text-wrap" style={{ whiteSpace: 'pre-wrap' }}>
             {review.question}
           </ion-label>
         </ion-item>
         <ion-button disabled={busy || !ready} expand="block" onClick={() => void send()}>
-          {busy ? '確認・送信中' : 'この内容でAIに質問'}
+          {busy ? '確認・送信中' : review.tasks ? 'この内容で候補を抽出' : 'この内容でAIに質問'}
         </ion-button>
         {!busy && (
           <ion-button expand="block" fill="clear" onClick={() => confirm(undefined)}>
@@ -171,39 +201,60 @@ export function ThreadAsk({ rows, chat, source }: Props) {
         (editing ? (
           <>
             <Hint>本文を選択（最大10件・合計6,000文字）。履歴には保存しません。</Hint>
-            <ion-item>
-              <ion-textarea
-                label="本文への質問"
-                labelPlacement="stacked"
-                autoGrow
-                value={draft}
-                onionInput={(e: Event) => write(evValue(e))}
-              />
-            </ion-item>
+            {!taskMode && (
+              <ion-item>
+                <ion-textarea
+                  label="本文への質問"
+                  labelPlacement="stacked"
+                  autoGrow
+                  value={draft}
+                  onionInput={(e: Event) => write(evValue(e))}
+                />
+              </ion-item>
+            )}
             {issue && <Hint>{issue}</Hint>}
             <ion-button
               expand="block"
               disabled={!!issue}
               onClick={() => {
-                if (!issue && excerpts && current()) confirm({ selected, excerpts, question, target })
+                if (!issue && excerpts && current())
+                  confirm({
+                    selected,
+                    excerpts,
+                    question,
+                    target,
+                    ...(taskMode && { tasks: chat.network === 'email' ? 'email' : 'messages' }),
+                  })
               }}
             >
               送信内容を確認
             </ion-button>
             <ion-button expand="block" fill="clear" onClick={reset}>
-              質問をやめる
+              {taskMode ? '抽出をやめる' : '質問をやめる'}
             </ion-button>
           </>
         ) : (
-          <ion-button
-            expand="block"
-            onClick={() => {
-              reset()
-              edit(true)
-            }}
-          >
-            本文を選んで質問
-          </ion-button>
+          <>
+            <ion-button
+              expand="block"
+              onClick={() => {
+                reset()
+                edit(true)
+              }}
+            >
+              本文を選んで質問
+            </ion-button>
+            <ion-button
+              expand="block"
+              onClick={() => {
+                reset()
+                chooseTasks(true)
+                edit(true)
+              }}
+            >
+              やることの候補を探す
+            </ion-button>
+          </>
         ))}
     </>
   )
