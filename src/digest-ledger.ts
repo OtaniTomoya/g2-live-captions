@@ -29,7 +29,7 @@ export async function readDigest(db: AppDB) {
   return rows.parse(await db.cheslyDigest.limit(2).toArray())[0]
 }
 async function save(db: AppDB, row: DigestLedger, active: Active) {
-  check(!(await db.deletion.count()) && active())
+  check(!(row.grant ? await db.deletion.count() : await db.deletion.get('all')) && active())
   await db.cheslyDigest.put(row)
   check(active())
   return row
