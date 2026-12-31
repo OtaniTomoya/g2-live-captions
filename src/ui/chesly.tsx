@@ -3,6 +3,7 @@ import { type Discovery, discoverChesly } from '../chesly'
 import type { Settings } from '../config'
 import { DailySettings } from './chesly-settings'
 import { evValue, Hint, Page, WarnCard } from './common'
+import { DigestSettings } from './digest-settings'
 import { useData, useEnv } from './env'
 import { useExport } from './use-export'
 
@@ -42,6 +43,7 @@ export function CheslyPage() {
             </ion-button>
           )}
           <DailySettings settings={settings} />
+          <DigestSettings settings={settings} />
           {saved && (
             <ion-button color="danger" fill="clear" expand="block" onClick={() => open({ settings, unlink: true })}>
               連携を解除

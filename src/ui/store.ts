@@ -909,6 +909,27 @@ export class AppStore {
           }),
         ),
       get: () => this.get(),
+      approveDigest: (
+        settings: Settings,
+        expected: string | undefined,
+        grant: NonNullable<import('../digest-ledger').DigestLedger['grant']>,
+        current: () => boolean,
+      ) =>
+        this.queueSettings(async () => {
+          const valid = () => active() && current() && this.data.settings === settings && !this.data.pendingAI
+          if (
+            !valid() ||
+            !settings.digest ||
+            settings.privateMode ||
+            grant.service !== settings.digest.revision ||
+            grant.zone !== settings.digest.connection.zone ||
+            grant.revision !== settings.chesly?.revision ||
+            grant.target !== (await dailyTarget(settings)) ||
+            !(await this.connectionCurrent(settings))
+          )
+            throw new ExpiredScreen()
+          await setDigest(this.db, expected, grant, valid)
+        }),
       approveDaily: (
         settings: Settings,
         expected: string | undefined,

@@ -5,6 +5,8 @@ import { type DailyLedger, readDaily, setDaily } from '../chesly-daily'
 import { queryInbox } from '../chesly-inboxes'
 import { dailyTarget } from '../chesly-run'
 import { llmForUse, originOf, type Settings } from '../config'
+import { inspectDigest } from '../digest-client'
+import { digestOrigin } from '../providers'
 import { dailyIdle, dailyStatus } from './chesly-schedule'
 import { evChecked, Hint, WarnCard } from './common'
 import { useEnv } from './env'
@@ -51,11 +53,13 @@ export function DailySettings({ settings }: { settings: Settings }) {
     </>
   )
 }
-function Approval({
+export function Approval({
+  mail = false,
   settings,
   generation,
   close,
 }: {
+  mail?: boolean
   settings: Settings
   generation: string | undefined
   close: () => void
@@ -68,6 +72,7 @@ function Approval({
   const [busy, wait] = useState(false)
   const running = useRef(false)
   const [error, say] = useState('')
+  const service = mail ? settings.digest?.connection : undefined
   const provider = llmForUse(settings, 'actions')
   const [start] = useState(() => ({ wall: Date.now(), clock: performance.now() }))
   const fresh = () =>
@@ -113,7 +118,21 @@ function Approval({
         .filter((a) => ids.includes(a.id) && a.status === 'connected')
         .map(({ id, network }) => ({ id, network }))
       if (accounts.length !== ids.length || !ids.length || ids.length > 5) throw Error()
-      await store.approveDaily(settings, generation, { revision: saved.revision, target, accounts }, current)
+      const grant = { revision: saved.revision, target, accounts }
+      if (mail) {
+        if (!service || !settings.digest || service.origin !== digestOrigin()) throw Error()
+        const result = await inspectDigest(
+          { settings, current, signal, verify: () => store.verifyChesly(settings, null) },
+          { origin: service.origin, apiKey: service.apiKey },
+        )
+        if (!result || result.pin !== service.pin || result.zone !== service.zone || !current()) throw Error()
+        await store.approveDigest(
+          settings,
+          generation,
+          { ...grant, service: settings.digest.revision, zone: service.zone },
+          current,
+        )
+      } else await store.approveDaily(settings, generation, grant, current)
       close()
     } catch {
       if (!fresh()) return lock()
@@ -130,11 +149,19 @@ function Approval({
   return (
     <div ref={anchor}>
       <Hint>
-        アプリを開いて会話・翻訳をしていないとき、許可直後から1日1回、選んだ受信箱の個別チャットを調べます。直近24時間以内の最大5件、各10通・計6,000文字までの本文（個人情報を含む）をAIに送ります。最大5回の利用料がかかる場合があります。
+        アプリを開いて会話・翻訳をしていないとき、{mail ? '朝の時間帯に' : '許可直後から'}
+        1日1回、選んだ受信箱の個別チャットを調べます。直近24時間以内の最大5件、各10通・計6,000文字までの本文（個人情報を含む）をAIに送ります。最大5回の利用料がかかる場合があります。
       </Hint>
-      <Hint>
-        約束・依頼・メールの期限を確認なしで最大5件「個人」に登録します。誤りや見落としがあります。グラス表示やバックアップの対象です。期限当日はスマホとグラスに件名なしで通知します。停止しても送信済みの内容と登録済みの用事は残ります。不要な項目は「やること」で削除してください。
-      </Hint>
+      {service ? (
+        <WarnCard>
+          朝メール専用の許可です。{service.origin}（{service.zone}{' '}
+          の朝6時から正午前）へ、個人情報を含み得るAIの候補と期限を最大5件送り、サービスで設定した本人のメール宛に配信します。取り消せません。候補がない日や一部のみの場合も送ります。自動登録とは別料金になる場合があります。タスクは追加しません。中断時の再送はありません。宛先が自分だけであることを確認してください。
+        </WarnCard>
+      ) : (
+        <Hint>
+          約束・依頼・メールの期限を確認なしで最大5件「個人」に登録します。誤りや見落としがあります。グラス表示やバックアップの対象です。期限当日はスマホとグラスに件名なしで通知します。停止しても送信済みの内容と登録済みの用事は残ります。不要な項目は「やること」で削除してください。
+        </Hint>
+      )}
       {preview && provider && (
         <>
           <Hint>
@@ -166,7 +193,13 @@ function Approval({
       )}
       {error && <WarnCard>{error}</WarnCard>}
       <ion-button expand="block" disabled={busy || (!!preview && !ids.length)} onClick={() => void perform()}>
-        {preview ? '再確認して自動登録を許可' : '対象の受信箱を取得'}
+        {preview
+          ? mail
+            ? '本人宛の朝メールを許可'
+            : '再確認して自動登録を許可'
+          : mail
+            ? '朝メールの受信箱を取得'
+            : '対象の受信箱を取得'}
       </ion-button>
       <ion-button expand="block" fill="clear" onClick={lock}>
         キャンセル

@@ -179,3 +179,166 @@ it('lets the user disconnect with a corrupt daily grant', async () => {
   expect((await readDaily(h.db))?.grant).toBeNull()
   expect((await readDaily(h.db))?.last?.outcome).toBe('unknown')
 })
+
+import { readDigest, setDigest } from '../src/digest-ledger'
+import { DIGEST_WORKERS } from '../src/providers'
+
+const origin = 'https://digest.invalid'
+const workers = DIGEST_WORKERS as Set<string>
+const apiKey = 'g2dg_' + 'A'.repeat(43)
+afterEach(() => {
+  workers.delete(origin)
+})
+async function connect(hour = 8) {
+  vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2027, 0, 2, hour))
+  vi.stubGlobal('origin', 'https://app.invalid')
+  workers.add(origin)
+  const ctx = await setup()
+  const binding = { pin: btoa('a'.repeat(32)), zone: 'UTC' }
+  const posts: URLSearchParams[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url !== origin + '/digest') return ctx.fetch(url)
+    const body = init.body as URLSearchParams
+    posts.push(body)
+    return Response.json(body.get('action') === 'inspect' ? binding : { state: 'accepted' })
+  })
+  ctx.h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid="nav-chesly"]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('朝メールに接続'))
+  await click(byText('朝メールに接続'))
+  await ion($('ion-input[label="朝メール専用キー"]'), 'ionInput', { value: apiKey })
+  await click(byText('朝メールの接続を確認'))
+  await vi.waitFor(() => expect(top().textContent).toContain('本人宛を確認して保存'))
+  expect(ctx.h.store.get().settings.digest).toBeNull()
+  expect(top().textContent).not.toContain(apiKey)
+  return { ...ctx, binding, posts }
+}
+async function prepare(hour = 8) {
+  const ctx = await connect(hour)
+  await click(byText('本人宛を確認して保存'))
+  await vi.waitFor(() => expect(top().textContent).toContain('朝メールを設定'))
+  expect(ctx.posts).toHaveLength(2)
+  expect((await readDigest(ctx.h.db))?.grant).toBeNull()
+  expect(ctx.fetch).not.toHaveBeenCalled()
+  await click(byText('朝メールを設定'))
+  await click(byText('朝メールの受信箱を取得'))
+  await vi.waitFor(() => expect(top().textContent).toContain('acct_demo'))
+  expect(top().textContent).toContain('test-model')
+  expect(top().textContent).toContain(origin)
+  await ion($('ion-checkbox'), 'ionChange', { checked: true })
+  return ctx
+}
+it('sends only after explicit mail authorization, stops and unlinks offline', async () => {
+  const { h, posts, ask } = await prepare()
+  await click(byText('本人宛の朝メールを許可'))
+  await vi.waitFor(() => expect(top().textContent).toContain('到着は未確認'), { timeout: 4000 })
+  expect(posts.map((p) => p.get('action'))).toEqual(['inspect', 'inspect', 'inspect', 'inspect', 'deliver'])
+  expect(ask).toHaveBeenCalledOnce()
+  expect(await h.db.tasks.count()).toBe(0)
+  expect(await readDaily(h.db)).toBeUndefined()
+  vi.stubGlobal('fetch', vi.fn())
+  await click(byText('朝メールを停止'))
+  await vi.waitFor(async () => expect((await readDigest(h.db))?.grant).toBeNull())
+  await click(byText('朝メールを停止して接続を解除'))
+  await vi.waitFor(() => expect(h.store.get().settings.digest).toBeNull())
+  expect(globalThis.fetch).not.toHaveBeenCalled()
+})
+it('rejects a changed pin before saving', async () => {
+  const { h, binding } = await connect()
+  binding.pin = btoa('b'.repeat(32))
+  await click(byText('本人宛を確認して保存'))
+  await vi.waitFor(() => expect(top().textContent).toContain('保存状態'))
+  expect(h.store.get().settings.digest).toBeNull()
+})
+it('clears draft on pagehide', async () => {
+  const { h } = await connect()
+  window.dispatchEvent(new Event('pagehide'))
+  await settle()
+  expect(top().textContent).not.toContain('本人宛を確認して保存')
+  expect(h.store.get().settings.digest).toBeNull()
+})
+it('rejects a changed pin before enabling', async () => {
+  const { h, binding, ask } = await prepare()
+  binding.pin = btoa('b'.repeat(32))
+  await click(byText('本人宛の朝メールを許可'))
+  await vi.waitFor(() => expect(top().textContent).toContain('変わりました'))
+  expect((await readDigest(h.db))?.grant).toBeNull()
+  expect(ask).not.toHaveBeenCalled()
+})
+it('waits for morning and does not retry an interrupted run', async () => {
+  const { h, posts, ask } = await prepare(5)
+  await click(byText('本人宛の朝メールを許可'))
+  await vi.waitFor(async () => expect((await readDigest(h.db))?.grant).toBeTruthy())
+  expect((await readDigest(h.db))?.last).toBeNull()
+  window.dispatchEvent(new Event('pagehide'))
+  vi.mocked(Date.now).mockReturnValue(Date.UTC(2027, 0, 2, 6))
+  const original = ask.getMockImplementation()!
+  ask.mockImplementation(async (req) => {
+    window.dispatchEvent(new Event('pagehide'))
+    return original(req)
+  })
+  window.dispatchEvent(new Event('pageshow'))
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce())
+  window.dispatchEvent(new Event('pageshow'))
+  await settle(40)
+  expect((await readDigest(h.db))?.last?.outcome).toBe('reserved')
+  expect(ask).toHaveBeenCalledOnce()
+  expect(posts).toHaveLength(3)
+})
+it('serializes daily extraction and mail while both are eligible', async () => {
+  const { h, grant, ask } = await prepare()
+  window.dispatchEvent(new Event('pagehide'))
+  const service = h.store.get().settings.digest!
+  const row = await readDigest(h.db)
+  await setDigest(h.db, row?.generation, { ...grant, service: service.revision, zone: 'UTC' }, () => true)
+  await setDaily(h.db, undefined, grant, () => true)
+  const original = ask.getMockImplementation()!
+  let concurrent = 0,
+    max = 0
+  ask.mockImplementation(async (req) => {
+    max = Math.max(max, ++concurrent)
+    await settle(60)
+    concurrent--
+    return original(req)
+  })
+  window.dispatchEvent(new Event('pageshow'))
+  await vi.waitFor(
+    async () => {
+      expect((await readDigest(h.db))?.last?.outcome).toBe('accepted')
+      expect((await readDaily(h.db))?.last?.added).toBe(1)
+    },
+    { timeout: 4000 },
+  )
+  expect(ask).toHaveBeenCalledTimes(2)
+  expect(max).toBe(1)
+})
+it.each(['settings', 'ledger', 'abort'])(
+  'recovers a transient %s read on the next minute before reservation',
+  async (kind) => {
+    const { h, grant, posts } = await prepare()
+    window.dispatchEvent(new Event('pagehide'))
+    const service = h.store.get().settings.digest!
+    const row = await readDigest(h.db)
+    await setDigest(h.db, row?.generation, { ...grant, service: service.revision, zone: 'UTC' }, () => true)
+    await settle(20)
+    const timers = vi.spyOn(window, 'setInterval')
+    const fail =
+      kind === 'settings'
+        ? vi.spyOn(h.env.store, 'verifyChesly').mockRejectedValueOnce(Error())
+        : vi.spyOn(h.db.cheslyDigest, 'limit').mockImplementationOnce(() => {
+            if (kind === 'abort') throw new DOMException('', 'AbortError')
+            throw Error()
+          })
+    window.dispatchEvent(new Event('pageshow'))
+    await vi.waitFor(() => expect(fail).toHaveBeenCalled())
+    await settle(20)
+    expect((await readDigest(h.db))?.last).toBeNull()
+    const tick = timers.mock.calls.find(([, ms]) => ms === 60000)![0] as () => void
+    tick()
+    await vi.waitFor(async () => expect((await readDigest(h.db))?.last?.outcome).toBe('accepted'), { timeout: 2000 })
+    tick()
+    await settle()
+    expect(posts.filter((p) => p.get('action') === 'deliver')).toHaveLength(1)
+  },
+)

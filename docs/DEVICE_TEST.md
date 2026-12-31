@@ -1502,7 +1502,7 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 - Repeat with stop during approval, screen lock, session, translation, settings changes, data deletion, agenda refresh, day boundary and event start. Verify no revival after resume and no offer for the following meeting.
 
 ### §297 Owner digest service
-- No phone integration yet. Verify standard builds make no digest requests. Before eventual acceptance verify the dedicated sender and owner-only binding, no forwarding, zone, API isolation, logging disabled and persisted claim across upgrades. Never send live mail in automated tests.
+- Verify standard builds make no digest requests. Before eventual acceptance verify the dedicated sender and owner-only binding, no forwarding, zone, API isolation, logging disabled and persisted claim across upgrades. Never send live mail in automated tests.
 
 ### §298 Digest transport
 - No activation yet. In a later private build verify only the dedicated HTTPS origin receives the dedicated key. Rotate the fixed recipient, sender or zone after approval. Confirm inspection alone and no content transfer. Check 06:00 and noon by service zone. Abort during handoff and check unknown with no retry. Use synthetic fixtures.
@@ -1515,3 +1515,7 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 
 ### §301 Morning digest run
 - After scheduling is integrated, use a dedicated test mailbox and synthetic conversations. Verify due date, partial and empty coverage, no task creation. Interrupt collection, edit the source or revoke before handoff. Confirm no delivery. Interrupt after handoff and verify no second attempt.
+
+### §302 Foreground digest settings
+- On a private test build verify masked key, matching preview, owner confirmation and distinct mailbox selection. Verify no delivery before final permission. Change service configuration during approval, hide the page and test expiration.
+- Enable daily tasks and mail together. Check serialization and results on foreground entry, translation stop, 06:00 and noon. Verify no retry after interruption, offline stop and removal even without a configured origin. Verify no real user data or recipient in tests.
