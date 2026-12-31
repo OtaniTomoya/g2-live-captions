@@ -80,6 +80,9 @@ export function canonicalBaseUrl(input: string): string | null {
   let u: URL
   try {
     u = new URL(raw)
+    // Connection tests may run before settings exist. Reject a pasted 32-byte
+    // configuration fingerprint even if its Base64 punctuation is URL-encoded.
+    if (/[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=/.test(decodeURIComponent(u.pathname))) return null
   } catch {
     return null
   }
@@ -962,7 +965,20 @@ function unsafeDigest(s: Settings) {
   if (!s.digest) return false
   const { apiKey, pin } = s.digest.connection
   const rest = { ...s, digest: null }
-  return transientKeyConflict(apiKey, rest) || transientKeyConflict(pin, rest)
+  return (
+    transientKeyConflict(apiKey, rest) ||
+    transientKeyConflict(pin, rest) ||
+    [...s.llmProviders, ...s.sttProviders, ...s.agents].some(({ endpoint }) => {
+      const url = endpoint.baseUrl
+      if (url.includes(pin) || url.includes(apiKey)) return true
+      try {
+        const decoded = decodeURIComponent(url)
+        return decoded.includes(pin) || decoded.includes(apiKey)
+      } catch {
+        return false
+      }
+    })
+  )
 }
 function unsafeChesly(s: Settings) {
   const c = s.chesly

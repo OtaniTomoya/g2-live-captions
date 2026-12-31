@@ -376,16 +376,19 @@ export class AppStore {
         if (!(error instanceof z.ZodError)) throw error
         return resetMalformedDigest(this.db, () => true)
       })
+      const target = await dailyTarget(settings)
       if (
-        row?.grant &&
-        (changed ||
-          JSON.stringify(before.chesly) !== JSON.stringify(settings.chesly) ||
-          row.grant.service !== settings.digest?.revision ||
-          row.grant.zone !== settings.digest.connection.zone ||
-          row.grant.revision !== settings.chesly?.revision ||
-          row.grant.target !== (await dailyTarget(settings)))
+        changed ||
+        before.privateMode !== settings.privateMode ||
+        JSON.stringify(before.chesly) !== JSON.stringify(settings.chesly) ||
+        target !== (await dailyTarget(before)) ||
+        (row?.grant &&
+          (row.grant.service !== settings.digest?.revision ||
+            row.grant.zone !== settings.digest.connection.zone ||
+            row.grant.revision !== settings.chesly?.revision ||
+            row.grant.target !== target))
       )
-        await setDigest(this.db, row.generation, null, () => true)
+        await setDigest(this.db, row?.generation, null, () => true)
     }
     if (this.data.settings.chesly) {
       const row = await dailyForSettings(this.db)

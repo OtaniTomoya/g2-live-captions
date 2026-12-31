@@ -3,8 +3,10 @@ import 'fake-indexeddb/auto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { dailyTarget } from '../src/chesly-run'
 import {
+  canonicalBaseUrl,
   containsIntegrationKey,
   containsStoredKey,
+  credentialFor,
   loadSettings,
   parseSettings,
   redact,
@@ -120,4 +122,28 @@ it('allows offline removal even with malformed ledger', async () => {
   )
   expect(store.get().settings.digest).toBeNull()
   expect((await readDigest(db))?.last?.outcome).toBe('reset')
+})
+it('rejects raw and escaped digest pins in endpoint paths before save and dispatch', async () => {
+  const s = configured({ digest })
+  const p = s.llmProviders[0]!
+  for (const pin of [connection.pin, encodeURIComponent(connection.pin)]) {
+    const baseUrl = p.endpoint.baseUrl + '/' + pin
+    const endpoint = { ...p.endpoint, baseUrl }
+    expect(canonicalBaseUrl(baseUrl)).toBeNull()
+    expect(credentialFor(endpoint)).toBeNull()
+    await expect(saveSettings(memStore(), { ...s, llmProviders: [{ ...p, endpoint }] })).rejects.toThrow()
+  }
+})
+it.each(['private', 'ai', 'connection'])('expires even an off prompt across %s changes', async (kind) => {
+  const { db, store } = await setup()
+  const row = (await readDigest(db))!
+  const off = await setDigest(db, row.generation, null, () => true)
+  await store.update((s) =>
+    kind === 'private'
+      ? { ...s, privateMode: true }
+      : kind === 'connection'
+        ? { ...s, digest: null }
+        : { ...s, llmProviders: s.llmProviders.map((p) => ({ ...p, model: 'other' })) },
+  )
+  await expect(setDigest(db, off.generation, row.grant, () => true)).rejects.toThrow()
 })
