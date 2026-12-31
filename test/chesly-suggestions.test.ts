@@ -60,3 +60,16 @@ it('rejects extra, invalid and duplicate results', () => {
     expect(proposals(raw, [excerpt], 'email', settings)).toBeNull()
   expect(proposals('{"suggestions":[]}', [excerpt], 'email', settings)).toEqual([])
 })
+it('recognizes an explicit Japanese date followed by a clock time', () => {
+  const text = '締切は2027年4月30日17時です'
+  const item = { ...promise, quote: text }
+  expect(parse(item, { ...excerpt, text })).toEqual([item])
+})
+it.each(['2027年5月2日17時', '2027-05-02T17:00:00Z'])('counts a revised deadline at %s as another date', (next) => {
+  const text = '提出期限は2027-04-30から' + next + 'に延長します'
+  expect(parse({ ...promise, quote: '提出期限は2027-04-30' }, { ...excerpt, text })).toBeNull()
+})
+it('rejects year zero which a date input cannot display', () => {
+  const text = '0000-01-01'
+  expect(parse({ ...promise, quote: text, due: text }, { ...excerpt, text })).toBeNull()
+})

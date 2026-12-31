@@ -19,11 +19,12 @@ function singleDate(text: string) {
     text
       .normalize('NFKC')
       .matchAll(
-        /(?<![0-9])(?:([0-9]{4}-[0-9]{2}-[0-9]{2})|([0-9]{4})年([0-9]{1,2})月([0-9]{1,2})日)(?![0-9]|T[0-9])/gu,
+        /(?<![0-9])(?:([0-9]{4}-[0-9]{2}-[0-9]{2})(?![0-9])([Tt][0-9])?|([0-9]{4})年([0-9]{1,2})月([0-9]{1,2})日)/gu,
       ),
   )
   if (dates.length !== 1) return
-  const [, iso, year, month, day] = dates[0]!
+  const [, iso, timestamp, year, month, day] = dates[0]!
+  if (timestamp || iso?.startsWith('0000-') || year === '0000') return
   return iso ?? [year, month!.padStart(2, '0'), day!.padStart(2, '0')].join('-')
 }
 export function proposals(raw: string, excerpts: Excerpts, network: string, settings: Settings) {

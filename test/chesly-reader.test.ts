@@ -268,12 +268,13 @@ it.each(['send', 'changed', 'cancel', 'hidden', 'revoked', 'pending', 'double', 
   },
 )
 
-it.each(['save', 'double', 'duplicate', 'changed', 'partial', 'dismiss', 'edit', 'pending'])(
+it.each(['save', 'double', 'duplicate', 'changed', 'partial', 'dismiss', 'edit', 'pending', 'due'])(
   'adds one reviewed task %s',
   async (kind) => {
     const { h, mock } = await open(true)
     const original = mock.getMockImplementation()!
-    let text = 'お願いします'
+    const due = kind === 'due' ? '2027-04-30' : null
+    let text = (due ?? '') + 'お願いします'
     mock.mockImplementation((url) =>
       url.includes('/messages?')
         ? Promise.resolve(
@@ -283,7 +284,7 @@ it.each(['save', 'double', 'duplicate', 'changed', 'partial', 'dismiss', 'edit',
     )
     const ask = vi.fn<NonNullable<typeof h.env.controller.askPhone>>().mockResolvedValue({
       turn: { question: 'やること', answer: { text: '候補1件' } },
-      suggestions: [{ title: '資料を送る', kind: 'request', source: 1, quote: text, due: null }],
+      suggestions: [{ title: '資料を送る', kind: 'request', source: 1, quote: text, due }],
     })
     h.env.controller.askPhone = ask
     await click($('ion-item[button]'))
@@ -317,6 +318,7 @@ it.each(['save', 'double', 'duplicate', 'changed', 'partial', 'dismiss', 'edit',
         urgent: false,
         revision: 1,
       })
+    if (kind === 'due') expect(($('input[type="date"]') as HTMLInputElement).value).toBe(due)
     if (kind === 'edit') await input($('ion-input[label="やること"]'), '資料の準備')
     if (kind === 'changed') text = '取消'
     const btn = byText('このやることを追加', 'ion-button')
@@ -341,6 +343,7 @@ it.each(['save', 'double', 'duplicate', 'changed', 'partial', 'dismiss', 'edit',
     )
     const rows = await h.db.tasks.toArray()
     expect(rows).toHaveLength(kind === 'changed' ? 0 : 1)
+    if (rows.length) expect(rows[0]?.due).toBe(due)
     if (rows.length) expect(rows[0]?.title).toBe(kind === 'edit' ? '資料の準備' : '資料を送る')
     expect(JSON.stringify(rows)).not.toContain('お願いします')
   },

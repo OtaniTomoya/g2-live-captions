@@ -24,7 +24,7 @@ export function Suggestions({ items, settings, unchanged, current, close }: Prop
     if (!row || row.saved || running.current) return
     if (!current()) return say('設定または許可を確認できないため追加を中止しました。')
     const parsed = taskFields.safeParse({ title: row.title, due: row.due, category: '個人', urgent: false })
-    if (!parsed.success || unsafeExcerpt(row.title, settings))
+    if (!parsed.success || row.due?.startsWith('0000-') || unsafeExcerpt(row.title, settings))
       return say('件名と期限を確認してください。認証情報を含む件名は使えません。')
     running.current = true
     wait(true)
