@@ -32,6 +32,7 @@ afterEach(() => {
 
 import { Agenda } from '../src/agenda'
 import { readPrimary } from '../src/calendar'
+import { chatPage } from '../src/chesly-messages'
 import { matches } from '../src/ui/chesly-match'
 
 async function open(live = false, agenda?: Agenda) {
@@ -411,4 +412,16 @@ it.each(['confirm', 'expired', 'close'])('keeps meeting matches local until conf
   if (kind === 'confirm') await vi.waitFor(() => expect(top().textContent).toContain(message.text))
   expect(mock).toHaveBeenCalledTimes(kind === 'confirm' ? 9 : 5)
   vi.restoreAllMocks()
+})
+
+it('checks raw labels and excludes only the affected participant', async () => {
+  const s = await meeting(['連絡', '担当@example.invalid', '別人\t'])
+  const list = (name: string) =>
+    chatPage(
+      { chats: [{ ...chat, name }], next_cursor: null },
+      { id: chat.account_id, network: chat.network },
+      () => false,
+    ).rows
+  expect(matches(s, list('連絡'), s.now)?.candidates).toHaveLength(1)
+  for (const name of ['\n連絡\t', '別人']) expect(matches(s, list(name), s.now)?.candidates).toEqual([])
 })

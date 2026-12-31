@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'preact/compat'
 import { useLayoutEffect } from 'preact/hooks'
 import { type Agenda, lensLead, type Snapshot, upcoming } from '../agenda'
 import { uniqueAttendee } from '../calendar'
-import type { Chat } from '../chesly-messages'
+import { type Chat, intactLabel } from '../chesly-messages'
 import { Hint } from './common'
 
 export function matches(snapshot: Snapshot, rows: Chat[], now: number) {
@@ -13,6 +13,7 @@ export function matches(snapshot: Snapshot, rows: Chat[], now: number) {
     (c) =>
       c.type === 'dm' &&
       c.name &&
+      intactLabel(c) &&
       c.last_message_at &&
       Date.parse(c.last_message_at) <= now &&
       rows.filter((other) => other.name?.normalize('NFC') === c.name?.normalize('NFC')).length === 1 &&

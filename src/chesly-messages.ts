@@ -36,7 +36,21 @@ const message = z.object({
   email: z.object({ subject: label.nullable() }).optional(),
 })
 const cursor = z.string().min(1).max(2048).nullable()
-const chats = z.object({ chats: z.array(chat).max(50), next_cursor: cursor })
+const alteredLabels = new WeakSet<Chat>()
+const listedChat = chat.extend({ name: z.string().nullable() }).transform(({ name, ...rest }, ctx) => {
+  const parsed = label.nullable().safeParse(name)
+  if (!parsed.success) {
+    ctx.addIssue({ code: 'custom', message: 'label' })
+    return z.NEVER
+  }
+  const row = { ...rest, name: parsed.data }
+  if (name && /[\p{Cc}\p{Cf}]/u.test(name)) alteredLabels.add(row)
+  return row
+})
+export function intactLabel(row: Chat) {
+  return !alteredLabels.has(row)
+}
+const chats = z.object({ chats: z.array(listedChat).max(50), next_cursor: cursor })
 const messages = z.object({ messages: z.array(message).max(25), next_cursor: cursor })
 export type Inbox = z.infer<typeof queryInbox>
 export type Chat = z.infer<typeof chat>
